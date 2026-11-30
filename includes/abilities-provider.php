@@ -7,6 +7,10 @@
 
 namespace SmartCloud\WPSuite\Gatey\Abilities;
 
+use SmartCloud\AgentComposer\Security\ActorIdentity;
+use SmartCloud\WPSuite\Gatey\BackendProfileSettings;
+use SmartCloud\WPSuite\Hub\BackendProfiles;
+use SmartCloud\WPSuite\Hub\SiteSettings;
 use SmartCloud\WPSuite\Hub\Abilities\Product_Provider_Base;
 use WP_Error;
 
@@ -17,6 +21,9 @@ if (!defined('ABSPATH')) {
 final class Provider extends Product_Provider_Base
 {
     private const REACT_FALLBACK_BLOCK = 'wpsuite/react-fallback';
+    private const ADMIN_SETTINGS = 'get-admin-settings';
+    private const PRO_SETTINGS = 'get-pro-settings';
+    private const PRESENTATION = 'update-presentation';
 
     /** @var string[] */
     private array $components = array(
@@ -61,7 +68,177 @@ final class Provider extends Product_Provider_Base
                 'method' => 'get_site_settings',
                 'input_schema' => $this->empty_input_schema(),
             ),
+            array(
+                'suffix' => self::ADMIN_SETTINGS,
+                'description' => 'Read the active WordPress profile’s Gatey settings, with credentials and group mappings excluded.',
+                'method' => 'get_admin_settings',
+                'input_schema' => $this->empty_input_schema(),
+            ),
+            array(
+                'suffix' => self::PRO_SETTINGS,
+                'description' => 'Read the connected site’s Gatey Pro API registrations and provider counts from Foundation.',
+                'method' => 'get_pro_settings',
+                'input_schema' => $this->empty_input_schema(),
+            ),
+            array(
+                'suffix' => self::PRESENTATION,
+                'description' => 'Save the Powered by display preference using the current Gatey admin settings revision.',
+                'method' => 'update_presentation',
+                'input_schema' => array('type' => 'object', 'additionalProperties' => false, 'required' => array('revision', 'powered_by'),
+                    'properties' => array('revision' => array('type' => 'string', 'pattern' => '^[a-f0-9]{64}$'), 'powered_by' => array('type' => 'boolean'))),
+                'meta' => array('readonly' => false, 'idempotent' => false, 'operation' => 'update', 'agent_draft_safe' => false),
+            ),
         );
+    }
+
+    public function bootstrap(): void
+    {
+        parent::bootstrap();
+        add_filter('wp_register_ability_args', array($this, 'admin_permissions'), 10, 2);
+        add_filter('smartcloud_agent_composer_mcp_external_ability_capability', array($this, 'admin_capability'), 10, 2);
+        add_filter('smartcloud_agent_composer_mcp_operation_permission', array($this, 'admin_operation_permission'), 10, 2);
+    }
+
+    public function admin_permissions(array $args, string $name): array
+    {
+        if ($this->admin_capability(null, $name) === 'site_build') {
+            $permission = $this->admin_operation_permission('', str_replace('/', '-', $name));
+            $args['permission_callback'] = fn(mixed $input = null): bool => $this->can_read_admin_settings($input, $permission);
+        }
+        return $args;
+    }
+
+    public function admin_capability(mixed $capability, string $name): mixed
+    {
+        return in_array(str_replace('/', '-', $name), array('gatey-' . self::ADMIN_SETTINGS, 'gatey-' . self::PRO_SETTINGS, 'gatey-' . self::PRESENTATION), true)
+            ? 'site_build' : $capability;
+    }
+
+    public function admin_operation_permission(mixed $permission, string $name): mixed
+    {
+        return match ($name) {
+            'gatey-' . self::ADMIN_SETTINGS, 'gatey-' . self::PRO_SETTINGS => 'gatey.read',
+            'gatey-' . self::PRESENTATION => 'gatey.write',
+            default => $permission,
+        };
+    }
+
+    public function can_read_admin_settings(mixed $input = null, string $permission = 'gatey.read'): bool
+    {
+        $actor = class_exists(ActorIdentity::class) ? ActorIdentity::context() : null;
+        $grant = $actor && method_exists($actor, 'allows_operation') ? $actor->allows_operation($permission) : null;
+        if ($grant !== null) {
+            return $grant;
+        }
+        if (current_user_can('manage_options')) {
+            return true;
+        }
+        return $actor !== null && $actor->source() === 'cognito' && $actor->role() === 'site-builder'
+            && in_array($actor->mode(), array('PROTECTED', 'PROTECTED_REQUIRED'), true)
+            && in_array('composer.site.build', $actor->scopes(), true);
+    }
+
+    public function get_admin_settings(array $input = array()): array|WP_Error
+    {
+        if (!$this->can_read_admin_settings()) {
+            return new WP_Error('gatey_admin_settings_forbidden', __('Gatey administration is forbidden.', 'gatey'), array('status' => 403));
+        }
+        $settings = BackendProfileSettings::settings();
+        $pool = $settings->userPoolConfigurations->default->Auth->Cognito;
+        return $this->with_admin_identity(array('revision' => BackendProfileSettings::revision(BackendProfileSettings::raw()), 'settings' => $this->safe_settings()['configuration'] + array(
+            'signin_page' => $settings->signInPage,
+            'wordpress_login_integration' => $settings->integrateWpLogin,
+            'powered_by' => $settings->enablePoweredBy,
+            'debug_logging' => $settings->debugLoggingEnabled,
+            'cognito_configured' => $pool->userPoolId !== '' && $pool->userPoolClientId !== '',
+            'identity_pool_configured' => $pool->identityPoolId !== '',
+        )));
+    }
+
+    public function update_presentation(array $input): array|WP_Error
+    {
+        if (!$this->can_read_admin_settings(null, 'gatey.write')) {
+            return new WP_Error('gatey_admin_settings_forbidden', __('Gatey administration is forbidden.', 'gatey'), array('status' => 403));
+        }
+        if (array_diff(array_keys($input), array('revision', 'powered_by')) || !is_string($input['revision'] ?? null) ||
+            !preg_match('/^[a-f0-9]{64}$/D', $input['revision']) || !is_bool($input['powered_by'] ?? null)) {
+            return new WP_Error('gatey_invalid_presentation', __('Provide a revision and a Powered by preference.', 'gatey'), array('status' => 400));
+        }
+        $result = BackendProfileSettings::updatePoweredBy($input['powered_by'], $input['revision']);
+        return is_wp_error($result) ? $result : $this->with_admin_identity($result);
+    }
+
+    public function get_pro_settings(array $input = array()): array|WP_Error
+    {
+        if (!$this->can_read_admin_settings()) {
+            return new WP_Error('gatey_admin_settings_forbidden', __('Gatey administration is forbidden.', 'gatey'), array('status' => 403));
+        }
+        $unavailable = new WP_Error('gatey_pro_settings_unavailable', __('The connected site’s Gatey Pro settings are unavailable.', 'gatey'), array('status' => 503));
+        try {
+            $connection = class_exists(BackendProfiles::class) ? BackendProfiles::settings() : null;
+            if ($connection === null && BackendProfileSettings::context() === null && class_exists(SiteSettings::class)) {
+                $raw = get_option('smartcloud-wpsuite/site-settings', null) ?? get_option('hub-for-wpsuiteio/site-settings', array());
+                $connection = SiteSettings::fromArray(is_object($raw) ? get_object_vars($raw) : (array) $raw);
+            }
+        } catch (\RuntimeException) {
+            return $unavailable;
+        }
+        if (!$connection || $connection->workspaceApiMode !== 'workspace' || !$connection->workspaceId || !$connection->siteId ||
+            !$connection->siteKey || !str_starts_with($connection->platformApiBaseUrl, 'https://')) {
+            return $unavailable;
+        }
+        $relay = defined('WPSUITE_MCP_RELAY') ? WPSUITE_MCP_RELAY : array();
+        $site = $connection->workspaceId . '/' . $connection->siteId;
+        if ((isset($relay['site']) || !current_user_can('manage_options')) && ($relay['site'] ?? null) !== $site) {
+            return $unavailable;
+        }
+        $response = wp_safe_remote_get(sprintf('%s/workspace/%s/site/%s/settings?pluginKey=gatey', rtrim($connection->platformApiBaseUrl, '/'),
+            rawurlencode($connection->workspaceId), rawurlencode($connection->siteId)), array(
+            'headers' => array('Accept' => 'application/json', 'X-Site-Key' => $connection->siteKey),
+            'timeout' => 4, 'redirection' => 0, 'limit_response_size' => 262144,
+        ));
+        if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
+            return $unavailable;
+        }
+        $data = json_decode(wp_remote_retrieve_body($response), true);
+        if (($data['site']['workspaceId'] ?? null) !== $connection->workspaceId || ($data['site']['siteId'] ?? null) !== $connection->siteId) {
+            return $unavailable;
+        }
+        $configuration = $data['configuration'] ?? null;
+        if ($configuration === null) {
+            return $this->with_admin_identity(array('configured' => false));
+        }
+        if (($configuration['pluginKey'] ?? null) !== 'gatey' || !is_array($configuration['settings'] ?? null)) {
+            return $unavailable;
+        }
+        $settings = $configuration['settings'];
+        return $this->with_admin_identity(array('configured' => true, 'revision' => (int) ($configuration['revision'] ?? 0),
+            'primary_apis' => self::pro_api_summary($settings['apiConfigurations']['default']['apis'] ?? null),
+            'secondary_apis' => self::pro_api_summary($settings['apiConfigurations']['secondary']['apis'] ?? null),
+            'custom_provider_count' => is_array($settings['customProviders'] ?? null) ? count($settings['customProviders']) : 0,
+        ));
+    }
+
+    private function with_admin_identity(array $data): array
+    {
+        return array('provider' => $this->provider_id, 'contract_version' => $this->contract_version) + $data;
+    }
+
+    private static function pro_api_summary(mixed $apis): array
+    {
+        $summary = array();
+        foreach (is_array($apis) ? array_slice($apis, 0, 50) : array() as $api) {
+            if (!is_array($api) || !is_string($api['name'] ?? null) || !preg_match('/^[A-Za-z0-9_-]{1,96}$/D', $api['name'])) {
+                continue;
+            }
+            $endpoint = is_string($api['endpoint'] ?? null) ? wp_parse_url($api['endpoint']) : false;
+            $origin = is_array($endpoint) && ($endpoint['scheme'] ?? null) === 'https' && !empty($endpoint['host']) &&
+                !isset($endpoint['user']) && !isset($endpoint['pass'])
+                ? 'https://' . $endpoint['host'] . (isset($endpoint['port']) ? ':' . (int) $endpoint['port'] : '') : null;
+            $summary[] = array('name' => $api['name'], 'endpoint_origin' => $origin,
+                'authorization' => in_array($api['authorization'] ?? null, array('IAM', 'ID_TOKEN', 'ACCESS_TOKEN'), true) ? $api['authorization'] : null);
+        }
+        return $summary;
     }
 
     public function get_runtime_capabilities(array $input = array()): array

@@ -32,6 +32,8 @@ namespace SmartCloud\WPSuite\Hub\Abilities {
 
 namespace SmartCloud\WPSuite\Gatey\Abilities {
     define('ABSPATH', __DIR__ . '/');
+    function add_filter(...$args): void {}
+    function wp_parse_url(string $url): array|false { return parse_url($url); }
 
     require_once dirname(__DIR__) . '/includes/abilities-provider.php';
 
@@ -49,6 +51,11 @@ namespace SmartCloud\WPSuite\Gatey\Abilities {
 
     $reflection = new \ReflectionClass(Provider::class);
     $provider = $reflection->newInstanceWithoutConstructor();
+    $pro = $reflection->getMethod('pro_api_summary')->invoke(null, array(
+        array('name' => 'backend', 'endpoint' => 'https://api.example.test/prod?token=private', 'authorization' => 'IAM', 'secret' => 'hidden'),
+        array('name' => 'bad name', 'endpoint' => 'https://invalid.example.test'),
+    ));
+    expect($pro === array(array('name' => 'backend', 'endpoint_origin' => 'https://api.example.test', 'authorization' => 'IAM')), 'Gatey Pro inspection exposes only endpoint origin and approved auth metadata.');
     $method = $reflection->getMethod('safe_passwordless_settings');
     $normalized = $method->invoke($provider, (object) array(
         'hiddenAuthMethods' => array('EMAIL_OTP', array('invalid nested value'), 42, 'EMAIL_OTP'),

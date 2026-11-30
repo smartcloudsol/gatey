@@ -13,6 +13,10 @@ function apply_filters(string $name, mixed $value): mixed {
 }
 function get_option(string $key, mixed $default = false): mixed { return $GLOBALS['options'][$key] ?? $default; }
 function update_option(string $key, mixed $value): bool { $GLOBALS['options'][$key] = $value; return true; }
+function wp_salt(string $scheme): string { return 'gatey-test-salt'; }
+function maybe_serialize(mixed $value): string { return serialize($value); }
+function wp_cache_delete(string $key, string $group): bool { return true; }
+function do_action(mixed ...$args): void {}
 function add_action(mixed ...$args): void {}
 function get_current_blog_id(): int { return 1; }
 function get_role(string $role): ?object { return in_array($role, ['administrator', 'editor', 'author'], true) ? (object)['name'=>$role] : null; }
@@ -21,6 +25,7 @@ function __(string $text, string $domain = ''): string { return $text; }
 function get_user_by(mixed ...$args): never { throw new RuntimeException('Development identity reached shared CMS user lookup'); }
 class WP_REST_Request {}
 class WP_REST_Response { public function __construct(public array $data, public int $status) {} }
+class WP_Error { public function __construct(public string $code, public string $message, public array $data) {} }
 function check(bool $ok, string $message): void { ++$GLOBALS['checks']; if (!$ok) throw new RuntimeException($message); }
 require dirname(__DIR__) . '/admin/php/model.php';
 require dirname(__DIR__) . '/admin/php/backend-profile-settings.php';
@@ -79,3 +84,26 @@ check(BackendProfileSettings::composerRoles(null, $issuer, ['admins']) === null,
 $context = ['enabled'=>true, 'id'=>'development', 'namespace'=>''];
 check(BackendProfileSettings::composerRoles(null, 'https://cognito-idp.eu-central-1.amazonaws.com/eu-central-1_Dev', ['admins']) === null, 'Development identity cannot inherit CMS roles even when its stored integration is enabled.');
 echo "Gatey explicit MCP role mapping: 8 checks PASS.\n";
+
+$wpdb = new class {
+    public string $options = 'wp_options';
+    public bool $concurrent = false;
+    public function prepare(string $sql, mixed ...$arguments): array { return $arguments; }
+    public function query(array $query): int {
+        [, $new, $key, $old] = $query;
+        if ($this->concurrent || serialize($GLOBALS['options'][$key]) !== $old) return 0;
+        $GLOBALS['options'][$key] = unserialize($new);
+        return 1;
+    }
+};
+$raw = BackendProfileSettings::raw();
+$revision = BackendProfileSettings::revision($raw);
+$wpdb->concurrent = true;
+check(BackendProfileSettings::updatePoweredBy(true, $revision) instanceof WP_Error, 'Atomic update rejects an intervening native save.');
+$wpdb->concurrent = false;
+$branding = BackendProfileSettings::updatePoweredBy(true, $revision);
+$expected = clone $raw;
+$expected->enablePoweredBy = true;
+check($branding['revision'] !== $revision && serialize(BackendProfileSettings::raw()) === serialize($expected), 'Branding is the only stored field changed.');
+check(BackendProfileSettings::updatePoweredBy(false, $revision) instanceof WP_Error, 'Stale revision cannot change branding again.');
+echo "Gatey branding compare-and-swap passed.\n";

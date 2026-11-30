@@ -19,6 +19,50 @@ final class BackendProfileSettings
 
     public static function raw(): mixed { return get_option(self::optionName(), false); }
 
+    public static function revision(mixed $raw): string
+    {
+        return hash_hmac('sha256', serialize(array(get_current_blog_id(), self::optionName(), $raw)), wp_salt('auth'));
+    }
+
+    /** Store one presentation preference using the exact previously read option row. */
+    public static function updatePoweredBy(bool $enabled, string $revision): array|\WP_Error
+    {
+        global $wpdb;
+        $option = self::optionName();
+        $old = self::raw();
+        $conflict = new \WP_Error('gatey_config_conflict', __('Gatey settings changed. Read them again before saving.', 'gatey'), array('status' => 409));
+        if (!hash_equals(self::revision($old), $revision)) {
+            return $conflict;
+        }
+        if (!is_array($old) && !$old instanceof Settings && !$old instanceof \stdClass) {
+            return new \WP_Error('gatey_config_setup_required', __('Save Gatey settings in WordPress before editing presentation preferences.', 'gatey'), array('status' => 409));
+        }
+        $next = is_object($old) ? clone $old : $old;
+        if (is_array($next)) {
+            $next['enablePoweredBy'] = $enabled;
+        } else {
+            $next->enablePoweredBy = $enabled;
+        }
+        $before = maybe_serialize($old);
+        $after = maybe_serialize($next);
+        if ($before !== $after) {
+            // Compare bytes so a concurrent native admin save cannot be overwritten.
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Atomic compare-and-swap of one profile option.
+            $changed = $wpdb->query($wpdb->prepare('UPDATE %i SET option_value = %s WHERE option_name = %s AND BINARY option_value = %s',
+                $wpdb->options, $after, $option, $before));
+            wp_cache_delete($option, 'options');
+            wp_cache_delete('alloptions', 'options');
+            if ($changed !== 1) {
+                return $conflict;
+            }
+            // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Notify existing WordPress option listeners after a successful atomic update.
+            do_action("update_option_{$option}", $old, $next, $option);
+            // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Match the native update_option() post-update event.
+            do_action('updated_option', $option, $old, $next);
+        }
+        return array('revision' => self::revision($next), 'powered_by' => $enabled);
+    }
+
     /** Resolve explicit role mappings for a verified MCP principal without creating a CMS account. */
     public static function composerRoles(mixed $mapping, string $issuer, array $groups): mixed
     {
