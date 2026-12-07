@@ -8,7 +8,7 @@ if (!defined('ABSPATH')) {
 
 use SmartCloud\WPSuite\Gatey\Logger;
 
-const SMARTCLOUD_WPSUITE_GATEY_HUB_VERSION = '2.7.17';
+const SMARTCLOUD_WPSUITE_GATEY_HUB_VERSION = '2.7.18';
 
 final class GateyHubLoader
 {
