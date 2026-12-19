@@ -443,9 +443,19 @@ onDomReady(async () => {
             }
             if (signedIn && (await isAuthenticated())) {
               const guardianReturn = guardianUrl && isGuardianReturn;
-              login(guardianReturn ? undefined : signInHook).then((nextUrl) => {
+              dispatch(store).setNextUrl(undefined);
+              try {
+                const nextUrl = await login(guardianReturn ? undefined : signInHook);
                 dispatch(store).setNextUrl(nextUrl ?? null);
-              });
+              } catch (error) {
+                if (guardianReturn) {
+                  dispatch(store).setNextUrl(null);
+                } else {
+                  window.dispatchEvent(new CustomEvent("wpsuite:gatey:wordpress-sign-in-failed", {
+                    detail: { linkRequired: error instanceof Error && error.message === "gatey_account_link_required" },
+                  }));
+                }
+              }
             } else {
               logout(apiConfiguration?.signOutHook).then((nextUrl) => {
                 dispatch(store).setNextUrl(nextUrl ?? null);

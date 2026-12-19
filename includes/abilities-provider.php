@@ -8,6 +8,7 @@
 namespace SmartCloud\WPSuite\Gatey\Abilities;
 
 use SmartCloud\AgentComposer\Security\ActorIdentity;
+use SmartCloud\AgentComposer\Security\ConfigurationReview;
 use SmartCloud\WPSuite\Gatey\BackendProfileSettings;
 use SmartCloud\WPSuite\Hub\BackendProfiles;
 use SmartCloud\WPSuite\Hub\SiteSettings;
@@ -24,6 +25,7 @@ final class Provider extends Product_Provider_Base
     private const ADMIN_SETTINGS = 'get-admin-settings';
     private const PRO_SETTINGS = 'get-pro-settings';
     private const PRESENTATION = 'update-presentation';
+    private const API_APPROVAL = 'request-api-authorization-approval';
 
     /** @var string[] */
     private array $components = array(
@@ -61,7 +63,7 @@ final class Provider extends Product_Provider_Base
 
     protected function extra_abilities(): array
     {
-        return array(
+        $abilities = array(
             array(
                 'suffix' => 'get-site-settings',
                 'description' => 'Return explicitly allowlisted non-secret Gatey settings.',
@@ -89,6 +91,21 @@ final class Provider extends Product_Provider_Base
                 'meta' => array('readonly' => false, 'idempotent' => false, 'operation' => 'update', 'agent_draft_safe' => false),
             ),
         );
+        if (class_exists(ConfigurationReview::class)) {
+            $abilities[] = array(
+                'suffix' => self::API_APPROVAL,
+                'description' => 'Prepare a change to the authorization method of one existing Gatey API registration. A WordPress administrator reviews the exact change before saving.',
+                'method' => 'request_api_authorization_approval',
+                'input_schema' => array('type' => 'object', 'additionalProperties' => false, 'required' => array('revision', 'profile', 'name', 'authorization'), 'properties' => array(
+                    'revision' => array('type' => 'integer', 'minimum' => 1),
+                    'profile' => array('type' => 'string', 'enum' => array('primary', 'secondary')),
+                    'name' => array('type' => 'string', 'pattern' => '^[A-Za-z0-9_-]{1,96}$'),
+                    'authorization' => array('type' => 'string', 'enum' => array('IAM', 'ID_TOKEN', 'ACCESS_TOKEN')),
+                )),
+                'meta' => array('readonly' => false, 'idempotent' => false),
+            );
+        }
+        return $abilities;
     }
 
     public function bootstrap(): void
@@ -97,11 +114,17 @@ final class Provider extends Product_Provider_Base
         add_filter('wp_register_ability_args', array($this, 'admin_permissions'), 10, 2);
         add_filter('smartcloud_agent_composer_mcp_external_ability_capability', array($this, 'admin_capability'), 10, 2);
         add_filter('smartcloud_agent_composer_mcp_operation_permission', array($this, 'admin_operation_permission'), 10, 2);
+        if (class_exists(ConfigurationReview::class)) {
+            ConfigurationReview::register('wpsuite_review_gatey_api_authorization', __('Review Gatey API authorization', 'gatey'),
+                __('Save API authorization', 'gatey'), array($this, 'apply_api_authorization'));
+        }
     }
 
     public function admin_permissions(array $args, string $name): array
     {
-        if ($this->admin_capability(null, $name) === 'site_build') {
+        if ($name === 'gatey/' . self::API_APPROVAL) {
+            $args['permission_callback'] = static fn(): bool => ConfigurationReview::can_request('gatey.api.propose');
+        } elseif ($this->admin_capability(null, $name) === 'site_build') {
             $permission = $this->admin_operation_permission('', str_replace('/', '-', $name));
             $args['permission_callback'] = fn(mixed $input = null): bool => $this->can_read_admin_settings($input, $permission);
         }
@@ -110,7 +133,7 @@ final class Provider extends Product_Provider_Base
 
     public function admin_capability(mixed $capability, string $name): mixed
     {
-        return in_array(str_replace('/', '-', $name), array('gatey-' . self::ADMIN_SETTINGS, 'gatey-' . self::PRO_SETTINGS, 'gatey-' . self::PRESENTATION), true)
+        return in_array(str_replace('/', '-', $name), array('gatey-' . self::ADMIN_SETTINGS, 'gatey-' . self::PRO_SETTINGS, 'gatey-' . self::PRESENTATION, 'gatey-' . self::API_APPROVAL), true)
             ? 'site_build' : $capability;
     }
 
@@ -119,6 +142,7 @@ final class Provider extends Product_Provider_Base
         return match ($name) {
             'gatey-' . self::ADMIN_SETTINGS, 'gatey-' . self::PRO_SETTINGS => 'gatey.read',
             'gatey-' . self::PRESENTATION => 'gatey.write',
+            'gatey-' . self::API_APPROVAL => 'gatey.api.propose',
             default => $permission,
         };
     }
@@ -173,6 +197,20 @@ final class Provider extends Product_Provider_Base
         if (!$this->can_read_admin_settings()) {
             return new WP_Error('gatey_admin_settings_forbidden', __('Gatey administration is forbidden.', 'gatey'), array('status' => 403));
         }
+        $remote = $this->load_pro_settings();
+        if (is_wp_error($remote)) return $remote;
+        $configuration = $remote['configuration'];
+        if ($configuration === null) return $this->with_admin_identity(array('configured' => false));
+        $settings = $configuration['settings'];
+        return $this->with_admin_identity(array('configured' => true, 'revision' => (int) ($configuration['revision'] ?? 0),
+            'primary_apis' => self::pro_api_summary($settings['apiConfigurations']['default']['apis'] ?? null),
+            'secondary_apis' => self::pro_api_summary($settings['apiConfigurations']['secondary']['apis'] ?? null),
+            'custom_provider_count' => is_array($settings['customProviders'] ?? null) ? count($settings['customProviders']) : 0,
+        ));
+    }
+
+    private function load_pro_settings(): array|WP_Error
+    {
         $unavailable = new WP_Error('gatey_pro_settings_unavailable', __('The connected site’s Gatey Pro settings are unavailable.', 'gatey'), array('status' => 503));
         try {
             $connection = class_exists(BackendProfiles::class) ? BackendProfiles::settings() : null;
@@ -192,8 +230,9 @@ final class Provider extends Product_Provider_Base
         if ((isset($relay['site']) || !current_user_can('manage_options')) && ($relay['site'] ?? null) !== $site) {
             return $unavailable;
         }
-        $response = wp_safe_remote_get(sprintf('%s/workspace/%s/site/%s/settings?pluginKey=gatey', rtrim($connection->platformApiBaseUrl, '/'),
-            rawurlencode($connection->workspaceId), rawurlencode($connection->siteId)), array(
+        $endpoint = sprintf('%s/workspace/%s/site/%s/settings?pluginKey=gatey', rtrim($connection->platformApiBaseUrl, '/'),
+            rawurlencode($connection->workspaceId), rawurlencode($connection->siteId));
+        $response = wp_safe_remote_get($endpoint, array(
             'headers' => array('Accept' => 'application/json', 'X-Site-Key' => $connection->siteKey),
             'timeout' => 4, 'redirection' => 0, 'limit_response_size' => 262144,
         ));
@@ -205,18 +244,73 @@ final class Provider extends Product_Provider_Base
             return $unavailable;
         }
         $configuration = $data['configuration'] ?? null;
-        if ($configuration === null) {
-            return $this->with_admin_identity(array('configured' => false));
-        }
-        if (($configuration['pluginKey'] ?? null) !== 'gatey' || !is_array($configuration['settings'] ?? null)) {
+        if ($configuration !== null && (($configuration['pluginKey'] ?? null) !== 'gatey' || !is_array($configuration['settings'] ?? null))) {
             return $unavailable;
         }
-        $settings = $configuration['settings'];
-        return $this->with_admin_identity(array('configured' => true, 'revision' => (int) ($configuration['revision'] ?? 0),
-            'primary_apis' => self::pro_api_summary($settings['apiConfigurations']['default']['apis'] ?? null),
-            'secondary_apis' => self::pro_api_summary($settings['apiConfigurations']['secondary']['apis'] ?? null),
-            'custom_provider_count' => is_array($settings['customProviders'] ?? null) ? count($settings['customProviders']) : 0,
+        return array('configuration' => $configuration, 'connection' => $connection, 'endpoint' => $endpoint);
+    }
+
+    public function request_api_authorization_approval(array $input): array|WP_Error
+    {
+        if (!ConfigurationReview::can_request('gatey.api.propose')) return self::api_change_error(403);
+        $prepared = $this->prepare_api_change($input);
+        if (is_wp_error($prepared)) return $prepared;
+        if ($prepared['previous'] === $input['authorization']) return $this->with_admin_identity(array('status' => 'no_changes', 'revision' => $input['revision']));
+        $input['endpoint'] = $prepared['endpoint'];
+        $result = ConfigurationReview::request('wpsuite_review_gatey_api_authorization', 'gatey.api.propose', $input, array(
+            /* translators: %1$s: API name, %2$s: backend profile name. */
+            sprintf(__('API %1$s in the %2$s profile', 'gatey'), $input['name'], $input['profile']),
+            /* translators: %1$s: current authorization method, %2$s: proposed authorization method. */
+            sprintf(__('Change the authorization method from %1$s to %2$s', 'gatey'), $prepared['previous'], $input['authorization']),
+            __('The API must accept the selected credential type.', 'gatey'),
         ));
+        return is_wp_error($result) ? $result : $this->with_admin_identity($result);
+    }
+
+    public function apply_api_authorization(array $input): bool|WP_Error
+    {
+        if (!current_user_can('manage_options')) return self::api_change_error(403);
+        $prepared = $this->prepare_api_change($input);
+        if (is_wp_error($prepared)) return $prepared;
+        $response = wp_safe_remote_request($prepared['endpoint'], array('method' => 'PUT', 'timeout' => 8, 'redirection' => 0, 'limit_response_size' => 262144,
+            'headers' => array('X-Site-Key' => $prepared['connection']->siteKey, 'X-Plugin' => 'gatey', 'Content-Type' => 'application/json'),
+            'body' => wp_json_encode(array('expectedRevision' => $input['revision'], 'settings' => $prepared['settings'])),
+        ));
+        $status = is_wp_error($response) ? 0 : wp_remote_retrieve_response_code($response);
+        if ($status === 409 || $status === 412) return self::api_change_error();
+        $result = $status === 200 ? json_decode(wp_remote_retrieve_body($response), true)['configuration'] ?? null : null;
+        if (($result['pluginKey'] ?? null) !== 'gatey' || ($result['revision'] ?? null) !== $input['revision'] + 1 ||
+            ($result['settings']['apiConfigurations'][$prepared['profile']]['apis'][$prepared['index']]['authorization'] ?? null) !== $input['authorization']) {
+            return self::api_change_error(502);
+        }
+        do_action('smartcloud_gatey_api_authorization_approved_v1', $input['name'], $result['revision'], get_current_user_id());
+        return true;
+    }
+
+    private function prepare_api_change(array $input): array|WP_Error
+    {
+        if (!is_int($input['revision'] ?? null) || !in_array($input['profile'] ?? null, array('primary', 'secondary'), true) ||
+            !is_string($input['name'] ?? null) || !in_array($input['authorization'] ?? null, array('IAM', 'ID_TOKEN', 'ACCESS_TOKEN'), true)) return self::api_change_error(400);
+        $remote = $this->load_pro_settings();
+        if (is_wp_error($remote)) return $remote;
+        if (($remote['configuration']['revision'] ?? null) !== $input['revision'] ||
+            (isset($input['endpoint']) && $remote['endpoint'] !== $input['endpoint'])) return self::api_change_error();
+        $settings = $remote['configuration']['settings'];
+        $profile = $input['profile'] === 'primary' ? 'default' : 'secondary';
+        $apis = $settings['apiConfigurations'][$profile]['apis'] ?? null;
+        if (!is_array($apis)) return self::api_change_error();
+        $indices = array_keys(array_filter($apis, static fn($api): bool => ($api['name'] ?? null) === $input['name']));
+        if (count($indices) !== 1 || !in_array($apis[$indices[0]]['authorization'] ?? null, array('IAM', 'ID_TOKEN', 'ACCESS_TOKEN'), true)) return self::api_change_error();
+        $index = $indices[0];
+        $previous = $apis[$index]['authorization'];
+        $settings['apiConfigurations'][$profile]['apis'][$index]['authorization'] = $input['authorization'];
+        return array('settings' => $settings, 'profile' => $profile, 'index' => $index, 'previous' => $previous,
+            'connection' => $remote['connection'], 'endpoint' => $remote['endpoint']);
+    }
+
+    private static function api_change_error(int $status = 409): WP_Error
+    {
+        return new WP_Error('gatey_api_change_unavailable', __('The API authorization change could not be verified. Reload the current Gatey registration before retrying.', 'gatey'), array('status' => $status));
     }
 
     private function with_admin_identity(array $data): array

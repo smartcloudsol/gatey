@@ -23,5 +23,6 @@ export declare const getGroups: () => Promise<string[] | undefined>;
 export declare const getRoles: () => Promise<string[] | undefined>;
 export declare const getPreferredRole: () => Promise<string | undefined>;
 export declare const getScopes: () => Promise<string[] | undefined>;
+export declare const openWordPressSession: () => Promise<string | undefined>;
 export declare const login: (signInHook: ApiConfiguration["signInHook"]) => Promise<string | undefined>;
 export declare const logout: (signOutHook: ApiConfiguration["signOutHook"]) => Promise<string | undefined>;

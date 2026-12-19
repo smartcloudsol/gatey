@@ -5,7 +5,8 @@
 		'react-dom',
 		'react-jsx-runtime',
 		'wp-data',
-		'wp-element'
+		'wp-element',
+		'wp-i18n'
 	),
-	'version' => '976c6d0c8f3185088e47'
+	'version' => 'b7921403a39dac227f28'
 );

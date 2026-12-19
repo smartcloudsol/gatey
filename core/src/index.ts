@@ -148,6 +148,8 @@ export interface Gatey {
   settings: Settings;
   nonce: string;
   restUrl: string;
+  wordpressLoginUrl?: string | null;
+  wordpressLoginNonce?: string | null;
 }
 
 export interface GateySiteRuntime {
@@ -187,6 +189,7 @@ export {
   login,
   logout,
   type Account,
+  openWordPressSession,
 } from "./auth";
 
 export {

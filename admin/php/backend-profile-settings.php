@@ -72,15 +72,26 @@ final class BackendProfileSettings
         $region = Configuration::regionFromUserPoolId($pool);
         // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Exact Cognito token issuer comparison; no asset loading, HTTP request or remote content.
         if ($region === '' || !hash_equals('https://cognito-idp.' . $region . '.amazonaws.com/' . $pool, $issuer)) return $mapping;
+        return array(
+            'schema_version' => 1,
+            'blog_id' => get_current_blog_id(),
+            'issuer' => $issuer,
+            'roles' => self::wordpressRolesForGroups($settings->mappings, $groups),
+        );
+    }
+
+    /** Resolve explicit, valid WordPress roles for the verified groups. */
+    public static function wordpressRolesForGroups(array $mappings, array $groups): array
+    {
         $roles = array();
-        foreach ($settings->mappings as $entry) {
+        foreach ($mappings as $entry) {
             $entry = is_object($entry) ? get_object_vars($entry) : $entry;
             if (!is_array($entry)) continue;
             $group = $entry['cognitoGroup'] ?? null;
             $role = $entry['wordpressRole'] ?? null;
             if (is_string($group) && is_string($role) && in_array($group, $groups, true) && get_role($role) !== null) $roles[] = $role;
         }
-        return array('schema_version' => 1, 'blog_id' => get_current_blog_id(), 'issuer' => $issuer, 'roles' => array_values(array_unique($roles)));
+        return array_values(array_unique($roles));
     }
 
     public static function settings(): Settings

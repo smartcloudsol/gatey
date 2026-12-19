@@ -21,12 +21,14 @@ import {
 import "@smart-cloud/aws-amplify-ui-react/styles.css";
 
 import { useSelect } from "@wordpress/data";
+import { __ } from "@wordpress/i18n";
 import { guardianReturnMessages, signInMessages } from "./gatey-translations";
 
 import {
   createGateyWebAuthnMfaServices,
   getGateyAuthenticatorBindingKey,
   getGateyPlugin,
+  openWordPressSession,
   resolveGateyRedirectTarget,
   resolveGateyTarget,
   waitForGateyReady,
@@ -295,6 +297,23 @@ export const Login = (
     [containerRef, screen],
   );
 
+  const [linkRequired, setLinkRequired] = useState(false);
+  const showWordPressFailure = useCallback((needsLink: boolean) => {
+    setLinkRequired(needsLink);
+    setReturnStatus({ message: needsLink
+      ? __("To link your account, sign in to WordPress using the account with the same verified email address.", "gatey")
+      : signInMessages.wordpressSessionFailed });
+  }, []);
+
+  useEffect(() => {
+    if (isPreview || screen !== "signIn") return;
+    const onFailure = (event: Event) => showWordPressFailure(
+      (event as CustomEvent<{ linkRequired: boolean }>).detail?.linkRequired === true,
+    );
+    window.addEventListener("wpsuite:gatey:wordpress-sign-in-failed", onFailure);
+    return () => window.removeEventListener("wpsuite:gatey:wordpress-sign-in-failed", onFailure);
+  }, [isPreview, screen, showWordPressFailure]);
+
   const redirectIfNeeded = useCallback((target: string | null | undefined, afterSignIn = false) => {
     if (guardianReturn && afterSignIn) {
       if (returnStarted.current) return true;
@@ -376,17 +395,13 @@ export const Login = (
 
           await waitForGateyReady();
           if (!isCurrent()) return;
-          const response = await gatey.cognito.post({ apiName: "admin", path: "/login" }).response;
-          const result = await response.body.json();
+          await openWordPressSession();
           if (!isCurrent()) return;
-          if (!result || typeof result !== "object" || !("success" in result) || result.success !== true) {
-            throw new Error("WordPress session was not restored");
-          }
 
           window.sessionStorage.setItem(key, JSON.stringify({ target, until: Date.now() + 10_000 }));
           setNavigationTarget(resolvedTarget);
-        } catch {
-          if (isCurrent()) setReturnStatus({ message: signInMessages.wordpressSessionFailed });
+        } catch (error) {
+          if (isCurrent()) showWordPressFailure(error instanceof Error && error.message === "gatey_account_link_required");
         }
       })();
       return true;
@@ -394,7 +409,7 @@ export const Login = (
 
     setNavigationTarget(resolvedTarget);
     return true;
-  }, [guardianReturn, resolvedRedirectTo, signingInMessage, wasSignedIn, wordpressReauth]);
+  }, [guardianReturn, resolvedRedirectTo, signingInMessage, wasSignedIn, wordpressReauth, showWordPressFailure]);
 
   const services: AuthContext["services"] = useMemo(
     () => ({
@@ -711,6 +726,16 @@ export const Login = (
   }
   const visibleStatus = statusMessage?.trim();
 
+  let wordpressLoginUrl: string | undefined;
+  if (linkRequired && gatey.wordpressLoginUrl) {
+    const nativeLogin = new URL(gatey.wordpressLoginUrl);
+    const returnToGatey = new URL(window.location.href);
+    returnToGatey.searchParams.set("reauth", "1");
+    returnToGatey.searchParams.set("redirect_to", resolvedRedirectTo ?? gatey.siteUrl ?? "/");
+    nativeLogin.searchParams.set("redirect_to", returnToGatey.href);
+    wordpressLoginUrl = nativeLogin.href;
+  }
+
   return (
     <View
       ref={containerRef}
@@ -768,6 +793,7 @@ export const Login = (
                               {translate(authProgressMessages[progress])}
                             </span>
                           )}
+                          {wordpressLoginUrl && <Link href={wordpressLoginUrl}>{__("Sign in to WordPress", "gatey")}</Link>}
                           {progress && <span className="gatey-auth-status__loader" aria-hidden="true" />}
                         </View>
                       </View>

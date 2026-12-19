@@ -71,6 +71,8 @@ export interface Gatey {
     settings: Settings;
     nonce: string;
     restUrl: string;
+    wordpressLoginUrl?: string | null;
+    wordpressLoginNonce?: string | null;
 }
 export interface GateySiteRuntime {
     /** Current WordPress site's canonical URL, including a Multisite path. */
@@ -78,7 +80,7 @@ export interface GateySiteRuntime {
 }
 export { getGateyPlugin, getStore, resolveGateyRedirectTarget, resolveGateyTarget, waitForGateyReady, type GateyErrorEvent, type GateyPlugin, type GateyReadyEvent, };
 export { clearMfaPreferences, getGroups, getMfaPreferences, getPreferredRole, getRoles, getScopes, getUserAttributes, isAuthenticated, isInGroup, };
-export { configureAmplify, getAmplifyConfig, loadAuthSession, loadMFAPreferences, loadUserAttributes, login, logout, type Account, } from "./auth";
+export { configureAmplify, getAmplifyConfig, loadAuthSession, loadMFAPreferences, loadUserAttributes, login, logout, type Account, openWordPressSession, } from "./auth";
 export { getStoreDispatch, getStoreSelect, observeStore, sanitizeAuthenticatorConfig, type AuthenticatorConfig, type CustomTranslations, type FormField, type State, type Store, } from "./store";
 /**
  * @deprecated Use `getStore()` instead. Import with `import { getStore } from '@smart-cloud/gatey-core';`

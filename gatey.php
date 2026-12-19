@@ -5,7 +5,7 @@
  * Description:       Easily integrate Amazon Cognito for secure authentication, SSO, and advanced user management in WordPress or static sites generated from WordPress.
  * Requires at least: 6.9
  * Requires PHP:      8.1
- * Version:           2.6.22
+ * Version:           2.6.24
  * Author:            Smart Cloud Solutions Inc.
  * Author URI:        https://smart-cloud-solutions.com
  * License:           MIT
@@ -17,7 +17,7 @@
 
 namespace SmartCloud\WPSuite\Gatey;
 
-const VERSION = '2.6.22';
+const VERSION = '2.6.24';
 
 if (!defined('ABSPATH')) {
     exit;
@@ -240,6 +240,8 @@ final class Gatey
             'siteUrl' => home_url( '/' ),
             'restUrl' => rest_url(GATEY_SLUG . '/v1'),
             'nonce' => wp_create_nonce('wp_rest'),
+            'wordpressLoginUrl' => $settings->integrateWpLogin ? site_url('wp-login.php', 'login') : null,
+            'wordpressLoginNonce' => $settings->integrateWpLogin && is_user_logged_in() ? wp_create_nonce('wp_rest') : null,
         );
         $constants = array(
             'amplifyUiHref' => !is_admin() && function_exists('\\SmartCloud\\WPSuite\\Hub\\amplifyFrontendUiUrl')

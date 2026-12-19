@@ -241,6 +241,30 @@ export const getScopes = (): Promise<string[] | undefined> => {
     });
 };
 
+export const openWordPressSession = async (): Promise<string | undefined> => {
+  const gatey = getGateyPlugin();
+  const url = new URL(gatey.restUrl);
+  if (url.origin !== window.location.origin) {
+    throw new Error("WordPress sign-in must use this site's REST endpoint");
+  }
+  const route = url.searchParams.get("rest_route");
+  if (route) {
+    url.searchParams.set("rest_route", route.replace(/\/$/, "") + "/login");
+  } else {
+    url.pathname = url.pathname.replace(/\/$/, "") + "/login";
+  }
+  const token = (await loadAuthSession()).tokens?.idToken;
+  if (!token) throw new Error("Cognito sign-in is required");
+  const headers: Record<string, string> = { Authorization: `Bearer ${token.toString()}` };
+  if (gatey.wordpressLoginNonce) headers["X-WP-Nonce"] = gatey.wordpressLoginNonce;
+  const response = await fetch(url, { method: "POST", headers, redirect: "error", cache: "no-store" });
+  const result = await response.json();
+  if (!response.ok || result?.success !== true) {
+    throw new Error(result?.code === "gatey_account_link_required" ? result.code : "WordPress session was not established");
+  }
+  return typeof result.redirect === "string" ? result.redirect : undefined;
+};
+
 export const login = async (signInHook: ApiConfiguration["signInHook"]) => {
   let nextUrl: string | undefined;
   const gatey = getGateyPlugin();
@@ -248,29 +272,7 @@ export const login = async (signInHook: ApiConfiguration["signInHook"]) => {
     throw new Error("Gatey plugin is not available");
   }
   if (gatey.settings.integrateWpLogin && gatey.restUrl?.startsWith("http")) {
-    const restOperation = gatey.cognito.post({
-      apiName: "admin",
-      path: "/login",
-      /*
-      options: {
-        headers: {
-          "X-WP-Nonce": Gatey.nonce,
-        },
-      },
-      */
-    });
-    nextUrl = await restOperation.response
-      .then((response) => response.body.json())
-      .then((response) => {
-        if (response instanceof Object && "redirect" in response) {
-          return response?.redirect as string;
-        }
-        return undefined;
-      })
-      .catch((err) => {
-        console.error(err);
-        return undefined;
-      });
+    nextUrl = await openWordPressSession();
   }
   if (signInHook) {
     await gatey.cognito

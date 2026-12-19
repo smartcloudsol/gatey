@@ -416,50 +416,21 @@ class Admin
             return new WP_REST_Response(array('success' => false, 'message' => __('Use your WordPress login for the shared CMS. Development Cognito sign-in is for backend access only.', 'gatey')), 403);
         }
         $this->settings = $this->getSettings();
-        $data = $request->get_body_params();
-        $request_context = array_merge(
-            $this->getRequestLogContext($request),
-            array(
-                'requested_email' => sanitize_email((string) ($data['email'] ?? '')),
-                'integrate_wp_login' => (bool) $this->settings->integrateWpLogin,
-                'configured_sign_in_page' => (string) $this->settings->signInPage,
-                'configured_redirect_sign_in' => (string) $this->settings->redirectSignIn,
-                'configured_redirect_sign_out' => (string) $this->settings->redirectSignOut,
-            )
-        );
-
-        Logger::info('Gatey login request received', $request_context);
-
-        if (wp_get_current_user()->has_prop('user_email') && wp_get_current_user()->get('user_email') === $data['email']) {
-            //return new WP_REST_Response(array('success' => true, 'message' => __('Already logged in.', 'gatey')), 200);
+        if (!$this->settings->integrateWpLogin) {
+            return new WP_REST_Response(array('success' => false, 'message' => __('WordPress login integration is disabled.', 'gatey')), 403);
         }
+        $request_context = $this->getRequestLogContext($request);
 
         $poolId = $this->settings->userPoolConfigurations->default->Auth->Cognito->userPoolId;
         $region = Configuration::regionFromUserPoolId($poolId);
         $clientId = $this->settings->userPoolConfigurations->default->Auth->Cognito->userPoolClientId;
         $token = (string) $request->get_header('Authorization');
-        if (
-            strpos($token, 'Bearer ')
-            !== 0
-        ) {
-            Logger::warning('Gatey login rejected due to invalid Authorization header', array_merge(
-                $request_context,
-                array(
-                    'has_authorization_header' => '' !== $token,
-                    'authorization_prefix' => substr($token, 0, 16),
-                )
-            ));
+        if (!str_starts_with($token, 'Bearer ')) {
             return new WP_REST_Response(array('success' => false, 'message' => __('Invalid token.', 'gatey')), 401);
         }
-        $token = substr($token, 7);
-
-        $verifier = new CognitoTokenVerifier(
-            $region,
-            $poolId,
-            $clientId
-        );
         try {
-            $t = $verifier->verifyIdToken($token);
+            $verifier = new CognitoTokenVerifier($region, $poolId, $clientId);
+            $t = $verifier->verifyIdToken(substr($token, 7));
         } catch (Exception $e) {
             Logger::warning('Gatey login token verification failed', array_merge(
                 $request_context,
@@ -473,150 +444,52 @@ class Admin
             return new WP_REST_Response(array('success' => false, 'message' => __('Invalid token.', 'gatey')), 401);
         }
 
-        $updated = false;
-        $diff = array();
-        $cognito_groups = array_values((array) ($t['cognito:groups'] ?? array()));
-
-        Logger::info('Gatey login token verified', array_merge(
-            $request_context,
-            array(
-                'cognito_username' => (string) ($t['cognito:username'] ?? ''),
-                'token_email' => sanitize_email((string) ($t['email'] ?? '')),
-                'cognito_groups' => $cognito_groups,
-            )
-        ));
-
-        $getByEmail = array_key_exists('email', $t);
-        $user = $getByEmail ? get_user_by('email', $t['email']) : get_user_by('login', $t['cognito:username']);
-        if ($getByEmail && !$user) {
-            $user = get_user_by('login', $t['cognito:username']);
-        }
-        if (!$user) {
-            Logger::info('Gatey login creating WordPress user', array_merge(
-                $request_context,
-                array(
-                    'cognito_username' => (string) ($t['cognito:username'] ?? ''),
-                    'token_email' => sanitize_email((string) ($t['email'] ?? '')),
-                )
-            ));
-
-            $userdata = array(
-                'user_login' => $t['cognito:username'],
-                'user_pass' => /*$data['password'] ? $data['password'] : */ wp_generate_password(),
-                'user_email' => array_key_exists('email', $t) ? $t['email'] : null,
-                'first_name' => array_key_exists('given_name', $t) ? $t['given_name'] : null,
-                'last_name' => array_key_exists('family_name', $t) ? $t['family_name'] : null,
-                'nickname' => array_key_exists('preferred_username', $t) ? $t['preferred_username'] : null,
-            );
-            $user_id = wp_insert_user($userdata);
-            if (is_wp_error($user_id)) {
-                Logger::warning('Gatey login user creation failed, retrying email lookup', array_merge(
-                    $request_context,
-                    array(
-                        'cognito_username' => (string) ($t['cognito:username'] ?? ''),
-                        'token_email' => sanitize_email((string) ($t['email'] ?? '')),
-                        'wp_error' => $user_id->get_error_message(),
-                    )
-                ));
-                $user = get_user_by('email', $t['email']);
-            } else {
-                $user = get_user_by('id', $user_id);
-            }
-        } else if (
-            (array_key_exists('email', $t) && $user->user_email != $t['email']) ||
-            (array_key_exists('given_name', $t) && $user->first_name != $t['given_name']) ||
-            (array_key_exists('family_name', $t) && $user->last_name != $t['family_name']) ||
-            (array_key_exists('preferred_username', $t) && $user->nickname != $t['preferred_username'])
-        ) {
-            Logger::info('Gatey login syncing existing WordPress user profile', array_merge(
-                $request_context,
-                $this->getUserLogContext($user),
-                array(
-                    'token_email' => sanitize_email((string) ($t['email'] ?? '')),
-                    'cognito_username' => (string) ($t['cognito:username'] ?? ''),
-                )
-            ));
-
-            $user->user_email = array_key_exists('email', $t) ? $t['email'] : null;
-            $user->first_name = array_key_exists('given_name', $t) ? $t['given_name'] : null;
-            $user->last_name = array_key_exists('family_name', $t) ? $t['family_name'] : null;
-            $user->nickname = array_key_exists('preferred_username', $t) ? $t['preferred_username'] : null;
-            $updated = true;
+        require_once __DIR__ . '/cognito-wordpress-identity.php';
+        $nonce = $request->get_header('X-WP-Nonce');
+        $currentUserId = get_current_user_id();
+        $wordpressUserId = $currentUserId > 0 && $nonce && wp_verify_nonce($nonce, 'wp_rest') &&
+            wp_validate_auth_cookie('', 'logged_in') === $currentUserId ? $currentUserId : 0;
+        $user = CognitoWordPressIdentity::resolve($t, $wordpressUserId);
+        if (is_wp_error($user)) {
+            Logger::warning('Gatey WordPress identity resolution failed', array_merge($request_context, array(
+                'code' => $user->get_error_code(),
+            )));
+            return new WP_REST_Response(array(
+                'success' => false,
+                'code' => $user->get_error_code(),
+                'message' => $user->get_error_message(),
+            ), $user->get_error_data()['status']);
         }
 
-        if (!($user instanceof \WP_User)) {
-            Logger::error('Gatey login could not resolve a WordPress user after token verification', array_merge(
-                $request_context,
-                array(
-                    'cognito_username' => (string) ($t['cognito:username'] ?? ''),
-                    'token_email' => sanitize_email((string) ($t['email'] ?? '')),
-                )
-            ));
-
-            return new WP_REST_Response(array('success' => false, 'message' => __('Unable to complete sign in.', 'gatey')), 500);
-        }
-
+        $cognito_groups = is_array($t['cognito:groups'] ?? null) ? $t['cognito:groups'] : array();
         if (!empty($this->settings->mappings)) {
-            // get new roles from cognito groups, and remove all the other roles, than add the new ones and update the user
-            $roles_by_cognito_groups = array_map(function ($mapping) {
-                return $mapping->wordpressRole;
-            }, $this->settings->mappings);
-            $diff = array_diff($user->roles, $roles_by_cognito_groups);
-            if (!empty($diff)) {
-                foreach ($diff as $role) {
-                    $user->remove_role($role);
-                }
-                $updated = true;
+            $roles = BackendProfileSettings::wordpressRolesForGroups($this->settings->mappings, $cognito_groups);
+            if ($roles === array() && get_role('subscriber') !== null) {
+                $roles = array('subscriber');
+            }
+            foreach (array_diff($user->roles, $roles) as $role) {
+                $user->remove_role($role);
+            }
+            foreach (array_diff($roles, $user->roles) as $role) {
+                $user->add_role($role);
             }
         }
-        if (!empty($cognito_groups)) {
-            // if $this->settings->mappings empty, than if the cognito groups contains admin, add the user to the administrator role, otherwise to the subscriber role
-            if (empty($this->settings->mappings)) {
-                if (!empty($diff)) {
-                    if (in_array('admin', $cognito_groups, true)) {
-                        $user->add_role('administrator');
-                    } else {
-                        $user->add_role('subscriber');
-                    }
-                    $updated = true;
-                }
-            } else {
-                foreach ($this->settings->mappings as $mapping) {
-                    if (in_array($mapping->cognitoGroup, $cognito_groups, true) && !in_array($mapping->wordpressRole, $user->roles, true)) {
-                        $user->add_role($mapping->wordpressRole);
-                        $updated = true;
-                    } else if (!in_array($mapping->cognitoGroup, $cognito_groups, true) && in_array($mapping->wordpressRole, $user->roles, true)) {
-                        $user->remove_role($mapping->wordpressRole);
-                        $updated = true;
-                    }
-                }
-            }
-        }
-        if (empty($user->roles)) {
-            $user->set_role('subscriber');
-            $updated = true;
-        }
-        if ($updated) {
-            $user_id = wp_update_user($user);
-            if (is_wp_error($user_id)) {
-                Logger::warning('Gatey login wp_update_user failed', array_merge(
-                    $request_context,
-                    $this->getUserLogContext($user),
-                    array(
-                        'wp_error' => $user_id->get_error_message(),
-                        'cognito_groups' => $cognito_groups,
-                    )
-                ));
-            } else {
-                $user = get_user_by('id', $user_id);
 
-                Logger::info('Gatey login updated WordPress user', array_merge(
-                    $request_context,
-                    $this->getUserLogContext($user),
-                    array(
-                        'cognito_groups' => $cognito_groups,
-                    )
-                ));
+        $profile = array('ID' => $user->ID);
+        foreach (array('given_name' => 'first_name', 'family_name' => 'last_name', 'preferred_username' => 'nickname') as $claim => $field) {
+            if (is_string($t[$claim] ?? null)) {
+                $value = sanitize_text_field($t[$claim]);
+                if ($user->get($field) !== $value) {
+                    $profile[$field] = wp_slash($value);
+                }
+            }
+        }
+        if (count($profile) > 1) {
+            $updated = wp_update_user($profile);
+            if (is_wp_error($updated)) {
+                Logger::warning('Gatey WordPress profile update failed', array_merge($request_context, array(
+                    'code' => $updated->get_error_code(),
+                )));
             }
         }
 
@@ -633,9 +506,6 @@ class Admin
             $request_context,
             $this->getUserLogContext($user),
             array(
-                'updated_user' => $updated,
-                'cognito_username' => (string) ($t['cognito:username'] ?? ''),
-                'cognito_groups' => $cognito_groups,
                 'next_url' => $next_url,
             )
         ));
