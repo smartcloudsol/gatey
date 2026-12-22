@@ -1,3 +1,4 @@
+import { pageOptionsFor, type WpPage, type WpReadingSettings } from "./page-options";
 import { gateyPlatformTargets, loadGateyPlatformConfiguration, PRODUCTION_PLATFORM_CONFIG, DEVELOPMENT_PLATFORM_CONFIG } from "./platform-targets";
 import {
   type AuthMethod,
@@ -66,7 +67,7 @@ import { lazy, Suspense } from "react";
 
 import { useSelect } from "@wordpress/data";
 import { __ } from "@wordpress/i18n";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import DocSidebar from "./DocSidebar";
 import { signUpAttributes } from "./index";
 import { CognitoAdminSession } from "./CognitoAdminSession";
@@ -238,28 +239,11 @@ const SettingsTitle = ({ settings }: { settings: Settings }) => {
   );
 };
 
-interface WpPage {
-  id: number;
-  slug: string;
-  title: { rendered: string };
-}
-
-interface WpReadingSettings {
-  page_on_front?: number;
-  page_for_posts?: number;
-  show_on_front?: "page" | "posts";
-}
-
 interface NavigationOption {
   value: string;
   label: string;
   icon: React.ReactNode;
   disabled?: boolean;
-}
-
-interface Page {
-  path: string;
-  title: string;
 }
 
 interface MainProps {
@@ -378,7 +362,7 @@ const Main = (props: MainProps) => {
     useState<NavigationOption[]>();
   const [wpRoles, setWpRoles] = useState<string[]>([]);
   const [wpRolesLoaded, setWpRolesLoaded] = useState<boolean>(false);
-  const [pages, setPages] = useState<Page[]>([]);
+  const [pageOptions, setPageOptions] = useState<ReturnType<typeof pageOptionsFor>>([]);
   const [scrollToId, setScrollToId] = useState<string>("");
   const [accordionValue, setAccordionValue] = useState<string | null>("gatey");
   const [accountId] = useState<string | undefined>(
@@ -668,36 +652,10 @@ const Main = (props: MainProps) => {
       apiFetch<WpReadingSettings>({ path: "/wp/v2/settings" }),
     ])
       .then(([wpPages, reading]) => {
-        const homeId = Number(reading.page_on_front ?? 0);
-        const postsId = Number(reading.page_for_posts ?? 0);
-        setPages(
-          [
-            {
-              path: "/",
-              title:
-                reading.show_on_front === "posts"
-                  ? "Homepage / Posts page"
-                  : "Homepage",
-            },
-            ...wpPages.map((p) => ({
-              path: "/" + p.slug,
-              title:
-                p.id === postsId
-                  ? `${p.title.rendered} (Posts page)`
-                  : p.id === homeId
-                    ? `${p.title.rendered} (Homepage page)`
-                    : p.title.rendered,
-            })),
-          ] as Page[],
-        );
+        setPageOptions(pageOptionsFor(wpPages, reading));
       })
       .catch((error) => console.error("Error loading form:", error));
   }, []);
-
-  const pageOptions = useMemo(
-    () => pages.map((p) => ({ label: p.title, value: p.path })),
-    [pages],
-  );
 
   useEffect(() => {
     if (nonce) {
