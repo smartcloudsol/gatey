@@ -110,7 +110,29 @@ class Settings
         public bool $hideSignUp = false,
         public bool $enablePoweredBy = false,
         public bool $debugLoggingEnabled = false,
+        public string $oauthCallbackUrl = "",
+        public string $accountLinkApiUrl = "",
+        public string $accountLinkPool = "",
+        public string $accountLinkClient = "",
     ) {
+    }
+
+    /** Only an administrator can bind an API to this profile's default pool. */
+    public static function validSocialUrls(string $callback, string $api, string $pool, string $client): bool
+    {
+        if ($callback !== '' && (strlen($callback) > 2048 || !filter_var($callback, FILTER_VALIDATE_URL) ||
+            !preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?(?:/[^?#]*)?$~iD', $callback) ||
+            str_contains($callback, '\\'))) {
+            return false;
+        }
+        if ($api === '') {
+            return true;
+        }
+        if ($callback === '' || !preg_match('/^([a-z0-9-]+)_[a-zA-Z0-9]+$/D', $pool, $matches) ||
+            !preg_match('/^[a-z0-9]{1,128}$/D', $client)) {
+            return false;
+        }
+        return (bool) preg_match('~^https://[a-z0-9]{10}\\.execute-api\\.' . preg_quote($matches[1], '~') . '\\.amazonaws\\.com$~D', $api);
     }
 
     /**
@@ -194,6 +216,10 @@ class Settings
             hideSignUp: (bool) ($arr['hideSignUp'] ?? false),
             enablePoweredBy: (bool) ($arr['enablePoweredBy'] ?? false),
             debugLoggingEnabled: (bool) ($arr['debugLoggingEnabled'] ?? false),
+            oauthCallbackUrl: (string) ($arr['oauthCallbackUrl'] ?? ''),
+            accountLinkApiUrl: (string) ($arr['accountLinkApiUrl'] ?? ''),
+            accountLinkPool: (string) ($arr['accountLinkPool'] ?? ''),
+            accountLinkClient: (string) ($arr['accountLinkClient'] ?? ''),
         );
     }
 }

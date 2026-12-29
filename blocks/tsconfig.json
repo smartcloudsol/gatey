@@ -1,5 +1,6 @@
 {
   "compilerOptions": {
+    "paths": { "@smart-cloud/gatey-core": ["../core/dist/index.d.ts"] },
     "target": "esnext",
     "useDefineForClassFields": true,
     "lib": ["ESNext", "DOM", "DOM.Iterable"],

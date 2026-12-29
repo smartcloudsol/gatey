@@ -384,6 +384,8 @@ const Main = (props: MainProps) => {
     integrateWpLogin: settings.integrateWpLogin || false,
     cookieExpiration: settings.cookieExpiration,
     signInPage: settings.signInPage,
+    oauthCallbackUrl: settings.oauthCallbackUrl ?? "",
+    accountLinkApiUrl: settings.accountLinkApiUrl ?? "",
     redirectSignIn: settings.redirectSignIn,
     redirectSignOut: settings.redirectSignOut,
     customTranslationsUrl: settings.customTranslationsUrl,
@@ -1338,6 +1340,14 @@ const Main = (props: MainProps) => {
                       }}
                     />
                   </Stack>
+                  <TextInput
+                    label="Account linking API URL"
+                    description="Optional. Paste only the trusted CognitoAccountLinkApi output for this profile’s default pool. Set the OAuth callback URL below. Add [gatey_connections] to the account page. Leave empty for standard social sign-in."
+                    type="url"
+                    disabled={savingSettings}
+                    value={settingsFormData.accountLinkApiUrl}
+                    onChange={event => setSettingsFormData({ ...settingsFormData, accountLinkApiUrl: event.currentTarget.value })}
+                  />
                 </Fieldset>
                 <Fieldset
                   legend={
@@ -1573,6 +1583,14 @@ const Main = (props: MainProps) => {
                     })
                   }
                   data={pageOptions}
+                />
+                <TextInput
+                  label="OAuth callback URL"
+                  description="Exact HTTPS Post-login redirect URL registered on the Cognito web client. Include the trailing slash if configured. Leave empty to use Sign In Page. This does not change the destination after login."
+                  type="url"
+                  disabled={savingSettings}
+                  value={settingsFormData.oauthCallbackUrl}
+                  onChange={event => setSettingsFormData({ ...settingsFormData, oauthCallbackUrl: event.currentTarget.value })}
                 />
                 <Select
                   disabled={savingSettings}

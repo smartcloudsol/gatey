@@ -26,10 +26,10 @@ const bundled = await build({
   format: 'iife', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },
   stdin: { resolveDir: root, loader: 'tsx', contents: `
     import React from 'react'; import { createRoot } from 'react-dom/client';
-    import { MantineProvider, Checkbox, Fieldset, Stack } from '@mantine/core';
+    import { MantineProvider, Checkbox, Fieldset, Stack, TextInput } from '@mantine/core';
     import '@mantine/core/styles.css'; import './src/main.module.css';
     function GeneralGroups() {
-      const [settingsFormData, setSettingsFormData] = React.useState({loginMechanisms:['email'],socialProviders:[]});
+      const [settingsFormData, setSettingsFormData] = React.useState({loginMechanisms:['email'],socialProviders:[],accountLinkApiUrl:""});
       const savingSettings = false; const openInfo = () => {};
       const InfoLabel = ({text}) => <span>{text}</span>;
       return <div id="general-groups">${checkboxFieldsets}</div>;
@@ -57,6 +57,9 @@ try {
         await page.addScriptTag({ content: js });
         const email = page.locator('#isolation-checks').getByRole('checkbox', { name: 'Email', exact: true });
         await email.waitFor();
+        const api = page.getByLabel('Account linking API URL');
+        await api.fill('https://abcdefgh12.execute-api.eu-central-1.amazonaws.com');
+        assert.equal(await api.inputValue(), 'https://abcdefgh12.execute-api.eu-central-1.amazonaws.com');
         const measurements = await page.locator('#isolation-checks .mantine-Checkbox-input').evaluateAll(inputs => inputs.map(input => {
           const style = getComputedStyle(input);
           const inputBox = input.getBoundingClientRect();

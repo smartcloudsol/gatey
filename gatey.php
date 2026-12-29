@@ -5,7 +5,7 @@
  * Description:       Easily integrate Amazon Cognito for secure authentication, SSO, and advanced user management in WordPress or static sites generated from WordPress.
  * Requires at least: 6.9
  * Requires PHP:      8.1
- * Version:           2.6.25
+ * Version:           2.6.26
  * Author:            Smart Cloud Solutions Inc.
  * Author URI:        https://smart-cloud-solutions.com
  * License:           MIT
@@ -17,7 +17,7 @@
 
 namespace SmartCloud\WPSuite\Gatey;
 
-const VERSION = '2.6.25';
+const VERSION = '2.6.26';
 
 if (!defined('ABSPATH')) {
     exit;
@@ -106,6 +106,9 @@ final class Gatey
         // Shortcodes
         add_shortcode('gatey', array($this, 'shortcodeAuthenticator'));
         add_shortcode('gatey-account', array($this, 'shortcodeAccount'));
+        add_shortcode('gatey_connections', static function (): string {
+            return '<div data-gatey-connections></div>';
+        });
         add_filter('no_texturize_shortcodes', function ($shortcodes) {
             $shortcodes[] = 'gatey';
             $shortcodes[] = 'gatey-account';
@@ -324,8 +327,8 @@ __gateyGlobal.Gatey = __gateyGlobal.WpSuite.plugins.gatey;
         }
         $main_script_asset['dependencies'] = array_values(array_unique($main_script_dependencies));
         wp_enqueue_script('smartcloud-gatey-main-script', GATEY_URL . 'main/index.js', $main_script_asset['dependencies'], $main_script_asset['version'] ?? GATEY_VERSION, $args);
-        // This stylesheet only sets the editor/preview --gatey-in-editor variable.
-        if (is_admin() || did_action('elementor/preview/after_enqueue_scripts')) {
+        // Editor visibility and the optional account connection dialog.
+        if (is_admin() || did_action('elementor/preview/after_enqueue_scripts') || !empty($this->admin->getSettings()->accountLinkApiUrl)) {
             wp_enqueue_style('smartcloud-gatey-main-style', GATEY_URL . 'main/index.css', array(), GATEY_VERSION);
         }
         add_editor_style(GATEY_URL . 'main/index.css');

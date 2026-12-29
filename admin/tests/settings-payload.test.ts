@@ -13,6 +13,9 @@ test("settings saves discard stale regions for both pools while preserving confi
     integrateWpLogin: true,
     mappings: [{ cognitoGroup: "editors", wordpressRole: "editor" }],
     signInPage: "/signin",
+    oauthCallbackUrl: "https://app.example.org/play/",
+    accountLinkApiUrl: "https://abcdefgh12.execute-api.eu-west-2.amazonaws.com",
+    socialProviders: ["google", "facebook", "apple"],
   };
   const before = structuredClone(settings);
   const result = JSON.parse(serializeGateySettings(settings as unknown as Settings));

@@ -225,6 +225,37 @@ export const Login = (
     context.route,
   ]);
 
+  const [socialHint, setSocialHint] = useState("");
+  const socialPool = !isPreview && gatey.settings?.accountLinkApiUrl
+    ? gatey.cognito.getAmplifyConfig()?.Auth?.Cognito : undefined;
+  const linking = !!socialPool &&
+    socialPool.userPoolId === gatey.settings.accountLinkPool &&
+    socialPool.userPoolClientId === gatey.settings.accountLinkClient;
+  const localContinuation = useRef(false);
+  const isHungarian = language?.startsWith("hu") || document.documentElement.lang.startsWith("hu");
+  function handleSocial(event: React.MouseEvent<HTMLDivElement>) {
+    if (isPreview || (!linking && !gatey.settings?.oauthCallbackUrl)) return;
+    const target = event.target as Element;
+    const button = target.closest("button.federated-sign-in-button");
+    const group = button?.closest(".federated-sign-in-container");
+    if (!button || !group) return;
+    const index = Array.from(group.querySelectorAll("button.federated-sign-in-button")).indexOf(button);
+    const provider = gatey.settings.socialProviders?.[index];
+    if (!provider || !["google", "facebook", "amazon", "apple"].includes(provider)) return;
+    const register = linking && route === "signUp";
+    const saved = !window.dispatchEvent(new CustomEvent("gatey:social-choice", {
+      cancelable: true, detail: {provider, register},
+    }));
+    if (!register) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const name = provider[0].toUpperCase() + provider.slice(1);
+    setSocialHint(saved ? (isHungarian
+      ? name + " · Először töltsd ki az űrlapot, és igazold az e-mail-címed. Meglévő fiókkal lépj be helyben. Utána jóváhagyhatod a kapcsolást."
+      : name + " · Complete the form and verify your email, or sign in locally with an existing account. You can then confirm the connection.")
+      : (isHungarian ? "A kapcsolást a fiókodban indíthatod el." : "Start the connection from your account."));
+  }
+
   const [wasSignedIn] = useState<boolean>(() => signedIn && !account?.loaded);
   const [loggingOut] = useState<boolean>(
     wasSignedIn && params.get("loggedout") === "true",
@@ -315,6 +346,15 @@ export const Login = (
   }, [isPreview, screen, showWordPressFailure]);
 
   const redirectIfNeeded = useCallback((target: string | null | undefined, afterSignIn = false) => {
+    if (linking && afterSignIn && !guardianReturn) {
+      if (localContinuation.current) return true;
+      if (!window.dispatchEvent(new CustomEvent("gatey:local-login", {
+        cancelable: true, detail: resolveGateyTarget(target),
+      }))) {
+        localContinuation.current = true;
+        return true;
+      }
+    }
     if (guardianReturn && afterSignIn) {
       if (returnStarted.current) return true;
       returnStarted.current = true;
@@ -409,7 +449,7 @@ export const Login = (
 
     setNavigationTarget(resolvedTarget);
     return true;
-  }, [guardianReturn, resolvedRedirectTo, signingInMessage, wasSignedIn, wordpressReauth, showWordPressFailure]);
+  }, [linking, guardianReturn, resolvedRedirectTo, signingInMessage, wasSignedIn, wordpressReauth, showWordPressFailure]);
 
   const services: AuthContext["services"] = useMemo(
     () => ({
@@ -802,7 +842,14 @@ export const Login = (
                 )}
                 {!navigationTarget && !loggingOut && (
                   // Keep the Authenticator machine mounted while hiding its controls.
-                  <div hidden={hideAuthenticator}>
+                  <div hidden={hideAuthenticator} onClickCapture={handleSocial}>
+                    {linking && !!gatey.settings.socialProviders?.length && (route === "signUp" || route === "signIn") && (
+                      <p role="status" className="gatey-social-hint">
+                        {socialHint || (isHungarian
+                          ? "Közösségi belépéshez előbb kapcsold össze a fiókjaidat. Új fióknál igazold az e-mail-címed, majd hagyd jóvá a kapcsolást."
+                          : "Social sign-in requires a linked account. For a new account, verify your email first, then confirm the connection.")}
+                      </p>
+                    )}
                     <Authenticator
                       key={bindingKey}
                       loginMechanisms={gatey.settings?.loginMechanisms}

@@ -4,7 +4,7 @@ Tags: aws, cognito, login, sso, mfa
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 2.6.25
+Stable tag: 2.6.26
 License: MIT
 License URI: https://mit-license.org/
 Text Domain: gatey
@@ -92,6 +92,13 @@ Use `[gatey id="123"]`, where `123` is the reusable block / pattern ID that cont
 = Do I need to register or subscribe to use Gatey? =
 **No.** Gatey works fully offline out of the box and requires no registration or subscription to function. You can configure your AWS Cognito user pool directly inside WordPress and use login, registration, MFA, and profile features without ever connecting to wpsuite.io. Premium features are entirely optional and only become available after connecting your site using secure client‑side JavaScript.
 
+= How can people connect a social account? =
+In the active backend profile, set **OAuth callback URL** to the exact HTTPS post-login URL registered on the web client. Keep the final slash if registered. Leave this field empty to use Sign In Page. The destination after login is a separate setting. Load Gatey on the callback page before running redirects or analytics.
+
+For optional verified linking, select the providers and paste the **CognitoAccountLinkApi** output from your trusted deployment into **Account linking API URL**. Check the default pool, client and site origin first. The API receives access tokens. Register each linking return URL with its provider. Add the [gatey_connections] shortcode to the account page and export again for a static site. An empty API field keeps standard sign-in.
+
+New users register locally and verify their email before connecting a provider. Sign in again if more than five minutes have passed. Confirm the connection in the same tab. Disconnecting requires a local email code and signs you out on all devices. Eligible passwordless accounts can set a first password with a new email code. Use the existing change or reset flow for an existing password.
+
 = What’s the difference between plans? =
 Free includes all core blocks, social login (Facebook, Google, Amazon, Apple), but frontend customizations are hidden. Basic shows custom blocks on live pages. Professional unlocks custom SAML/OIDC providers, JWT/IAM‑secured APIs, and advanced Gatey control.
 
@@ -120,6 +127,7 @@ This plugin integrates with the following third-party services:
    - **What data is sent & when:**  
      - **Registration / Sign-up:** username, email, and any required attributes are sent to Cognito for account creation.  
      - **Sign-in / Authentication:** username and password (and MFA code if enabled) are sent to Cognito for verification.  
+     - **Optional account connections:** when enabled, the browser sends a Cognito access token and transaction proofs to the administrator’s AWS account linking API. A selected provider receives an authorization request and returns proof of identity to the API. Disconnecting also sends an email code to the API. Email verification and first-password requests go directly to Cognito. Temporary navigation and linking data is kept in the current tab.
      - **Token exchange:** on successful login, Cognito returns ID, access, and refresh tokens which are stored client-side for session management.  
      - **Password reset & profile updates:** relevant identifiers and new credentials or attributes are sent when users trigger those flows.  
    - **Endpoints called:**  
@@ -196,6 +204,11 @@ The bundled WP Suite Hub admin originates from the `wpsuite-admin/` module in ht
 We maintain a fork of the AWS Amplify Authenticator (with Edit Account, Setup TOTP, etc.) and any additional paid-only screens and services in a private repository. Those files are not part of this public source.
 
 == Changelog ==
+
+= 2.6.26 =
+* Set a separate OAuth callback per backend profile while keeping the sign-in page and final destination independent.
+* Connect verified local accounts to social providers with explicit approval. Add [gatey_connections] to the account page to manage connections and verify email.
+* Require a fresh email code for disconnecting a provider or setting a first password on eligible passwordless accounts.
 
 = 2.6.25 =
 * Use full WordPress permalink paths in page selectors so translated and nested pages with matching slugs remain distinct. Show each destination only once.

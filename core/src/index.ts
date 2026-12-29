@@ -61,6 +61,10 @@ export interface Settings {
   integrateWpLogin: boolean;
   cookieExpiration?: number;
   signInPage?: string;
+  oauthCallbackUrl?: string;
+  accountLinkApiUrl?: string;
+  accountLinkPool?: string;
+  accountLinkClient?: string;
   redirectSignIn?: string;
   redirectSignOut?: string;
   /**

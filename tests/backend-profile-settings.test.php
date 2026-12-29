@@ -107,3 +107,46 @@ $expected->enablePoweredBy = true;
 check($branding['revision'] !== $revision && serialize(BackendProfileSettings::raw()) === serialize($expected), 'Branding is the only stored field changed.');
 check(BackendProfileSettings::updatePoweredBy(false, $revision) instanceof WP_Error, 'Stale revision cannot change branding again.');
 echo "Gatey branding compare-and-swap passed.\n";
+
+$callback = 'https://app.example.org/play/';
+$api = 'https://abcdefgh12.execute-api.eu-central-1.amazonaws.com';
+$valid = static fn(string $url, string $endpoint): bool => Settings::validSocialUrls($url, $endpoint, 'eu-central-1_Dev', 'devclient');
+check($valid('', '') && $valid($callback, '') && $valid($callback, $api), 'Accept legacy, callback-only and linking settings.');
+foreach (['', '/play/', 'javascript:alert(1)', 'http://app.example.org/', 'https://user@app.example.org/', $callback . '?redirect=abc', $callback . '#state', $callback . '\\x'] as $url) {
+    check(!$valid($url, $api), 'Linking needs an exact HTTPS callback without credentials, query or fragment.');
+}
+foreach ([$api . '/start', $api . '.example.org', str_replace('eu-central-1', 'us-west-2', $api), 'https://site.example.org'] as $endpoint) {
+    check(!$valid($callback, $endpoint), 'Invalid API origin or pool region rejected.');
+}
+check(Settings::fromMixed([])->oauthCallbackUrl === '' && Settings::fromMixed([])->accountLinkApiUrl === '', 'Legacy settings opt out.');
+$context = ['enabled'=>true, 'id'=>'production', 'namespace'=>'production'];
+$values = ['oauthCallbackUrl'=>$callback, 'accountLinkApiUrl'=>$api, 'accountLinkPool'=>'eu-central-1_Dev', 'accountLinkClient'=>'devclient'];
+update_option(BackendProfileSettings::optionName(), Settings::fromMixed($values));
+foreach ($values as $key => $value) {
+    check(BackendProfileSettings::settings()->$key === $value, 'Profile retains connection setting ' . $key);
+}
+$context = ['enabled'=>true, 'id'=>'development', 'namespace'=>''];
+check(BackendProfileSettings::settings()->accountLinkApiUrl === '', 'Separate profile must never inherit the linking API.');
+echo "Gatey social settings passed.\n";
+
+class SocialSettingsRequest extends WP_REST_Request {
+    public function __construct(private Settings $payload) {}
+    public function get_body(): string { return json_encode($this->payload, JSON_THROW_ON_ERROR); }
+}
+class TestSettingsLogger {
+    public static function info(string $message, array $data): void {}
+}
+class_alias(TestSettingsLogger::class, 'SmartCloud\WPSuite\Gatey\Logger');
+$payload = BackendProfileSettings::settings();
+$payload->oauthCallbackUrl = $callback;
+$payload->accountLinkApiUrl = $api;
+$payload->accountLinkPool = 'us-east-1_WRONG';
+$payload->accountLinkClient = 'wrong';
+check($admin->updateSettings(new SocialSettingsRequest($payload))->status === 200, 'Save profile with callback and API.');
+$saved = BackendProfileSettings::settings();
+check($saved->accountLinkPool === 'eu-central-1_Dev' && $saved->accountLinkClient === 'devclient', 'Binding comes from saved default pool and client.');
+check($saved->signInPage === '/sign-in' && $saved->oauthCallbackUrl === $callback, 'Callback and sign-in page remain separate.');
+$payload->userPoolConfigurations->default->Auth->Cognito->userPoolClientId = 'newclient';
+check($admin->updateSettings(new SocialSettingsRequest($payload))->status === 400, 'Reject stale API after client changes.');
+check(BackendProfileSettings::settings()->accountLinkClient === 'devclient', 'A failed update preserves the existing binding.');
+echo "Gatey social API profile save passed.\n";

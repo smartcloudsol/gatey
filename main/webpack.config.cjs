@@ -5,6 +5,10 @@ module.exports = function () {
     ...defaultConfig,
     resolve: {
       ...defaultConfig.resolve,
+      alias: {
+        ...defaultConfig.resolve.alias,
+        "@smart-cloud/gatey-core$": require.resolve("../core/dist/index.js"),
+      },
       fallback: {
         crypto: false,
         buffer: false,

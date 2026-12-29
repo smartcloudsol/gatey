@@ -20,6 +20,9 @@ import "jquery";
 import { observe } from "./observer";
 
 import "./index.css";
+import { listenForOAuth, setupSocial } from "./social";
+
+listenForOAuth();
 
 const root = document.documentElement;
 root.style.setProperty("--gatey-initialized", "none");
@@ -325,6 +328,16 @@ onDomReady(async () => {
       decryptedConfig.apiConfigurations?.secondary?.apis?.length
         ? decryptedConfig.apiConfigurations.secondary
         : decryptedConfig?.apiConfigurations?.default;
+    if (gatey.settings) setupSocial(gatey.settings,
+      () => dispatch(store).reloadUserAttributes(),
+      async () => {
+        signingOut = true;
+        renewal?.abort();
+        dispatch(store).clearAccount();
+        const target = await logout(apiConfiguration?.signOutHook);
+        if (!profileChanged) window.location.replace(target || "/");
+      },
+    );
     const signInHook = apiConfiguration?.signInHook;
     const hookApi = apiConfiguration?.apis.find((api) => api.name === signInHook?.apiName);
     const guardianUrl = (() => {

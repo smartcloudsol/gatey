@@ -563,6 +563,22 @@ class Admin
     {
         $settings_param = json_decode($request->get_body());
 
+        $this->settings = $this->getSettings();
+        $pool = $settings_param?->userPoolConfigurations?->default?->Auth?->Cognito;
+        $callback = $settings_param->oauthCallbackUrl ?? ($this->settings->oauthCallbackUrl ?? '');
+        $api = $settings_param->accountLinkApiUrl ?? ($this->settings->accountLinkApiUrl ?? '');
+        if (!is_string($callback) || !is_string($api)) {
+            return new WP_REST_Response(array('success' => false), 400);
+        }
+        $callback = trim($callback);
+        $api = rtrim(trim($api), '/');
+        $poolId = (string) ($pool->userPoolId ?? '');
+        $clientId = (string) ($pool->userPoolClientId ?? '');
+        if (!Settings::validSocialUrls($callback, $api, $poolId, $clientId) ||
+            ($api !== '' && $api === ($this->settings->accountLinkApiUrl ?? '') &&
+             ($poolId !== $this->settings->accountLinkPool || $clientId !== $this->settings->accountLinkClient))) {
+            return new WP_REST_Response(array('success' => false, 'message' => __('Check the HTTPS callback and the account linking API for this pool. Clear the API before switching pools.', 'gatey')), 400);
+        }
         $debugLoggingEnabled = (bool) ($settings_param->debugLoggingEnabled ?? false);
 
         $this->settings = new Settings(
@@ -623,6 +639,10 @@ class Admin
             $settings_param->hideSignUp ?? false,
             $settings_param->enablePoweredBy ?? false,
             $debugLoggingEnabled,
+            $callback,
+            $api,
+            $api === '' ? '' : $poolId,
+            $api === '' ? '' : $clientId,
         );
 
         // Frissített beállítások mentése

@@ -80,6 +80,8 @@ const initAmplify = async (
     gatey.settings?.userPoolConfigurations.secondary?.Auth?.Cognito?.userPoolId
       ? gatey.settings?.userPoolConfigurations.secondary
       : gatey.settings?.userPoolConfigurations.default;
+  const callback = rc === gatey.settings?.userPoolConfigurations.default
+    ? gatey.settings.oauthCallbackUrl?.trim() : undefined;
   const resourceConfig: ResourcesConfig = {
     Auth: {
       Cognito: {
@@ -93,7 +95,7 @@ const initAmplify = async (
             scopes: [],
             responseType: "code",
             ...rc.Auth?.Cognito?.loginWith?.oauth,
-            redirectSignIn: [signInCallbackUrl],
+            redirectSignIn: [callback ? new URL(callback).href : signInCallbackUrl],
             redirectSignOut: [signInCallbackUrl],
           },
         },
