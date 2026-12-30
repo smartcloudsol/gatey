@@ -26,7 +26,7 @@ import {
 import { ConfigContext } from "../context/config";
 import { ThemeOverridesStyle } from "../shared/themeOverrides";
 import { Login } from "./login";
-import { createScopedAuthenticatorTranslations } from "./scoped-translations";
+import { createScopedAuthenticatorTranslations } from "../../../main/src/shared/scoped-translations";
 import { type ThemeProps } from "./theme";
 
 

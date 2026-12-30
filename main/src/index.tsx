@@ -337,6 +337,14 @@ onDomReady(async () => {
         const target = await logout(apiConfiguration?.signOutHook);
         if (!profileChanged) window.location.replace(returnToLogin || target || "/");
       },
+      () => {
+        const selectors = getStoreSelect(store);
+        return {
+          language: selectors.getLanguage(),
+          direction: selectors.getDirection(),
+          customTranslations: selectors.getCustomTranslations(),
+        };
+      },
     );
     const signInHook = apiConfiguration?.signInHook;
     const hookApi = apiConfiguration?.apis.find((api) => api.name === signInHook?.apiName);

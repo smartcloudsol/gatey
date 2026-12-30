@@ -72,3 +72,15 @@ html {
     animation: none;
   }
 }
+
+/* Embedded in the connections dialog, which supplies the outer panel. */
+.gatey-reauth-root [data-amplify-authenticator] {
+  --amplify-components-authenticator-container-width-max: 100%;
+  --amplify-components-authenticator-form-padding: clamp(.75rem, 4vw, 1.25rem);
+}
+.gatey-reauth-root [data-amplify-router] {
+  box-sizing: border-box;
+  box-shadow: none;
+}
+.gatey-reauth-root :is(input, button) { min-width: 0; }
+.gatey-reauth-root button { white-space: normal; overflow-wrap: anywhere; }

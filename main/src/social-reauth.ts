@@ -1,10 +1,15 @@
 import type { Settings } from "@smart-cloud/gatey-core";
+import { getLocaleDirection, getSiteLocaleRuntime, resolveComponentLocale } from "@smart-cloud/wpsuite-core";
+import { getAuthenticatorShadowStylesheets } from "./shared/stylesheets";
+import { createScopedAuthenticatorTranslations, type TranslationCatalog } from "./shared/scoped-translations";
 import { localUrl, requireValid } from "./social-contract";
 
 type Vendor = {
   Amplify: typeof import("aws-amplify").Amplify;
   Hub: typeof import("aws-amplify/utils").Hub;
   Authenticator: typeof import("@smart-cloud/aws-amplify-ui-react").Authenticator;
+  AuthenticatorI18nProvider: typeof import("@smart-cloud/aws-amplify-ui-react").AuthenticatorI18nProvider;
+  translations: TranslationCatalog;
   fetchUserAttributes: typeof import("aws-amplify/auth").fetchUserAttributes;
   cognitoUserPoolsTokenProvider: typeof import("aws-amplify/auth/cognito").cognitoUserPoolsTokenProvider;
 };
@@ -15,6 +20,54 @@ type Runtime = Window & {
   ReactDOM: typeof import("react-dom/client");
   ReactJSXRuntime: unknown;
 };
+
+export type PresentationSettings = {
+  language?: string | null;
+  direction?: "auto" | "ltr" | "rtl" | null;
+  customTranslations?: TranslationCatalog | null;
+};
+
+export function resolvePresentation(settings?: PresentationSettings) {
+  const language = resolveComponentLocale(undefined, settings?.language, getSiteLocaleRuntime().getSnapshot().locale);
+  const direction = settings?.direction;
+  return {
+    language,
+    direction: direction && direction !== "auto" ? direction : getLocaleDirection(language),
+    customTranslations: settings?.customTranslations,
+    defaultLocale: (globalThis.WpSuite?.siteSettings as { customTranslationsDefaultLocale?: string } | undefined)
+      ?.customTranslationsDefaultLocale,
+  };
+}
+
+function loadStyles(doc: Document, signal: AbortSignal) {
+  const pending = new Set<HTMLLinkElement>();
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      for (const link of pending) link.onload = link.onerror = null;
+      resolve();
+    };
+    const timer = setTimeout(finish, 2500);
+    signal.addEventListener("abort", finish, { once: true });
+    for (const href of new Set(getAuthenticatorShadowStylesheets())) {
+      const link = doc.createElement("link");
+      try {
+        link.href = localUrl(new URL(href, location.href).href, location.origin);
+      } catch {
+        continue;
+      }
+      pending.add(link);
+      link.rel = "stylesheet";
+      link.onload = link.onerror = () => {
+        pending.delete(link);
+        if (!pending.size) finish();
+      };
+      doc.head.append(link);
+    }
+    if (!pending.size) finish();
+  });
+}
 
 function memory() {
   const values = new Map<string, string>();
@@ -44,6 +97,7 @@ export async function reauthenticate(
   checkCurrent: () => Promise<void>,
   signal: AbortSignal,
   onResult: (success: boolean) => void,
+  view = resolvePresentation(),
 ) {
   const parent = window as unknown as Runtime;
   const child = frame.contentWindow as Runtime;
@@ -68,13 +122,17 @@ export async function reauthenticate(
   Object.assign(child, { React, ReactDOM, ReactJSXRuntime });
   // The fork normally syncs documentElement.lang into the profile on sign-in.
   // A reauthentication must never edit either account, even on a mismatch.
-  doc.body.lang = document.documentElement.lang;
-  if (assets.authenticatorViewCssHref) {
-    const css = doc.createElement("link");
-    css.rel = "stylesheet";
-    css.href = localUrl(assets.authenticatorViewCssHref, location.origin);
-    doc.head.append(css);
+  doc.body.lang = view.language;
+  doc.body.dir = view.direction;
+  doc.body.style.margin = "0";
+  const inherited = getComputedStyle(frame.parentElement!);
+  doc.body.style.fontFamily = inherited.fontFamily;
+  for (const name of inherited) {
+    if (name.startsWith("--wp--preset--")) {
+      doc.documentElement.style.setProperty(name, inherited.getPropertyValue(name));
+    }
   }
+  const styles = loadStyles(doc, signal);
   signal.addEventListener(
     "abort",
     () => {
@@ -115,7 +173,8 @@ export async function reauthenticate(
     },
   });
   isolated.Amplify.configure({ Auth: auth }, { Auth: { tokenProvider: tokens } });
-  await load(ui);
+  await Promise.all([load(ui), styles]);
+  signal.throwIfAborted();
   const methods = ["PASSWORD", "EMAIL_OTP", "SMS_OTP", "WEB_AUTHN"] as const;
   const hiddenAuthMethods = methods.filter(
     (method) =>
@@ -124,8 +183,23 @@ export async function reauthenticate(
   requireValid(hiddenAuthMethods.length < methods.length);
   const preferred = settings.passwordlessSettings?.preferredAuthMethod;
   const mount = doc.createElement("div");
+  mount.className = "smartcloud-gatey-authenticator-shadow-root gatey-reauth-root";
+  mount.style.display = "flow-root";
+  // Resolve Amplify component tokens inside the Hub theme, not on the iframe root.
+  const theme = doc.createElement("div");
+  theme.setAttribute("data-amplify-theme", "default");
+  mount.append(theme);
   doc.body.append(mount);
-  const root = ReactDOM.createRoot(mount);
+  if (typeof ResizeObserver !== "undefined") {
+    const observer = new ResizeObserver(() => {
+      if (signal.aborted) return;
+      const height = Math.ceil(mount.getBoundingClientRect().height);
+      if (height > 0) frame.style.height = height + "px";
+    });
+    observer.observe(mount, { box: "border-box" });
+    signal.addEventListener("abort", () => observer.disconnect(), { once: true });
+  }
+  const root = ReactDOM.createRoot(theme);
   let finishing = false;
   const stop = isolated.Hub.listen("auth", ({ payload }) => {
     if (payload.event !== "signedIn" || finishing || signal.aborted) return;
@@ -173,17 +247,23 @@ export async function reauthenticate(
     { once: true },
   );
   root.render(
-    React.createElement(isolated.Authenticator, {
-      initialState: "signIn",
-      hideSignUp: true,
-      socialProviders: [],
-      customProviders: [],
-      language: doc.body.lang.split("-")[0],
-      loginMechanisms: settings.loginMechanisms,
-      passwordless: {
-        hiddenAuthMethods,
-        preferredAuthMethod: preferred && !hiddenAuthMethods.includes(preferred) ? preferred : undefined,
-      },
+    React.createElement(isolated.AuthenticatorI18nProvider, {
+      language: view.language,
+      translations: createScopedAuthenticatorTranslations(
+        view.language, isolated.translations, view.customTranslations, view.defaultLocale,
+      ),
+      children: React.createElement(isolated.Authenticator, {
+        initialState: "signIn",
+        hideSignUp: true,
+        socialProviders: [],
+        customProviders: [],
+        language: view.language,
+        loginMechanisms: settings.loginMechanisms,
+        passwordless: {
+          hiddenAuthMethods,
+          preferredAuthMethod: preferred && !hiddenAuthMethods.includes(preferred) ? preferred : undefined,
+        },
+      }),
     }),
   );
 }

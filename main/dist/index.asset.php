@@ -3,5 +3,5 @@
 		'jquery',
 		'wp-data'
 	),
-	'version' => '50e416f9b10b00760468'
+	'version' => '8fd7c52554f6f2909a1c'
 );

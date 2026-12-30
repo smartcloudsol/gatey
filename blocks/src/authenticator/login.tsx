@@ -22,7 +22,7 @@ import "@smart-cloud/aws-amplify-ui-react/styles.css";
 
 import { useSelect } from "@wordpress/data";
 import { __ } from "@wordpress/i18n";
-import { guardianReturnMessages, signInMessages } from "./gatey-translations";
+import { guardianReturnMessages, signInMessages } from "../../../main/src/shared/gatey-translations";
 
 import {
   createGateyWebAuthnMfaServices,

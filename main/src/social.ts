@@ -25,7 +25,7 @@ import {
   type Transaction,
 } from "./social-contract";
 
-import { reauthenticate } from "./social-reauth";
+import { reauthenticate, resolvePresentation, type PresentationSettings } from "./social-reauth";
 
 const prefix = "gatey.social.";
 const pending = prefix + "link";
@@ -40,7 +40,6 @@ if (fragment !== null) {
   if (response.size !== 1) fragment = "";
 }
 
-const hu = () => /^hu\b/i.test(document.documentElement.lang);
 const label = (name: Provider) => name[0].toUpperCase() + name.slice(1);
 function take<T>(key: string): T {
   const raw = sessionStorage.getItem(key);
@@ -117,6 +116,7 @@ export function setupSocial(
   settings: Settings,
   refresh: () => void,
   logout: (returnToLogin?: string) => Promise<void>,
+  presentation?: () => PresentationSettings,
 ) {
   const api = settings.accountLinkApiUrl || "";
   const callback = settings.oauthCallbackUrl;
@@ -128,6 +128,7 @@ export function setupSocial(
   const enabled = (settings.socialProviders || []).filter(supported) as Provider[];
   let active = true;
   let dialog: HTMLDialogElement | undefined;
+  const hu = () => /^hu\b/i.test(resolvePresentation(presentation?.()).language);
   let hungarian = hu();
   const t = (en: string, local: string) => (hungarian ? local : en);
 
@@ -269,7 +270,11 @@ export function setupSocial(
     returning?: Resume,
   ) {
     if (dialog?.open) return;
+    const view = resolvePresentation(presentation?.());
+    if (!tx && !returning) hungarian = /^hu\b/i.test(view.language);
     const modal = element("dialog");
+    modal.lang = view.language;
+    modal.dir = view.direction;
     dialog = modal;
     modal.className = "gatey-connections";
     const title = element("h2", t("Connected accounts", "Kapcsolt fiókok"));
@@ -294,6 +299,7 @@ export function setupSocial(
     const clear = () => {
       clearTimeout(timer);
       stopChallenge();
+      close.hidden = false;
       content.replaceChildren();
     };
     const leave = () => {
@@ -434,6 +440,7 @@ export function setupSocial(
 
     function prompt(user: Account, key: Provider, remove: boolean) {
       clear();
+      close.hidden = true;
       status.textContent = t(
         "Confirm your identity to continue.",
         "A folytatáshoz erősítsd meg, hogy te vagy az.",
@@ -449,7 +456,7 @@ export function setupSocial(
       const regular = () => {
         if (!settings.signInPage) return;
         button(
-          t("Sign out and return via the sign-in page", "Kijelentkezés és visszatérés a belépési oldalon"),
+          t("Sign out and return via the sign-in page", "Kijelentkezés és új belépés"),
           async () => {
             await same(user);
             const target = localUrl(resolveGateyTarget(settings.signInPage) || "", location.origin);
@@ -469,13 +476,14 @@ export function setupSocial(
             stopChallenge();
             await logout(target);
           },
-        );
+        ).className = "gatey-reauth-fallback";
       };
       button(t("Verify identity", "Azonosítás"), async () => {
         await same(user);
         requireValid(user.email && Date.now() < until);
         const methods = await factorsFor(user).catch(() => []);
         clear();
+        close.hidden = true;
         const auth = new AbortController();
         challenge = auth;
         const frame = element("iframe");
@@ -530,6 +538,7 @@ export function setupSocial(
           },
           auth.signal,
           finished,
+          view,
         ).catch(() => {
           if (auth.signal.aborted) return;
           failed();

@@ -36,4 +36,18 @@ dialog.gatey-connections {
 .gatey-connections button:hover, .gatey-connections-open:hover { text-decoration: underline; }
 .gatey-connections > button { margin-left: auto; }
 .gatey-social-hint { font-size: .9em; max-width: 40ch; margin: .5rem auto; }
-.gatey-connections iframe.gatey-reauth { width: 100%; height: min(54dvh, 29rem); border: none; }
+.gatey-connections iframe.gatey-reauth { display: block; width: 100%; height: min(54dvh, 29rem); border: none; }
+dialog.gatey-connections [role="status"]:empty,
+dialog.gatey-connections button[hidden] { display: none !important; }
+body dialog.gatey-connections button.gatey-reauth-fallback {
+  margin: .5rem auto 0;
+  padding: .5rem;
+  min-height: 2.75rem;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: .875em;
+  font-weight: normal;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}

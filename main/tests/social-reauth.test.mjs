@@ -44,6 +44,8 @@ const browser = await chromium.launch();
 try {
   for (const scenario of [
     ...(process.env.GATEY_TEST_VENDOR ? ["registration"] : []),
+    "theme",
+    "locale",
     "mfa",
     "passkey",
     "success",
@@ -61,6 +63,7 @@ try {
   ]) {
     const p = await browser.newPage({ serviceWorkers: "block" });
     p.setDefaultTimeout(4500);
+    const localized = ["theme", "locale"].includes(scenario);
     const now = Math.floor(Date.now() / 1000);
     const jwt = (claims) =>
       [
@@ -88,7 +91,7 @@ try {
     const fresh = jwt({ ...access, sub: scenario === "other" ? "changed" : "local" });
     const completes = ["unlink", "back", "success", "mfa", "passkey"].includes(scenario);
     const methods =
-      scenario === "mfa"
+      localized ? ["PASSWORD", "EMAIL_OTP"] : scenario === "mfa"
         ? ["PASSWORD"]
         : scenario === "passkey"
           ? ["WEB_AUTHN"]
@@ -101,6 +104,12 @@ try {
     await p.route("**/*", async (r) => {
       const u = new URL(r.request().url());
       if (u.origin === app) {
+        if (u.pathname === "/theme.css") return r.fulfill(process.env.GATEY_TEST_THEME
+          ? { path: process.env.GATEY_TEST_THEME, contentType: "text/css" }
+          : { contentType: "text/css", body: ".smartcloud-gatey-authenticator-shadow-root [data-amplify-router]{background:var(--wp--preset--color--surface)}" });
+        if (u.pathname === "/auth.css") return r.fulfill(process.env.GATEY_TEST_CSS
+          ? { path: process.env.GATEY_TEST_CSS, contentType: "text/css" }
+          : { contentType: "text/css", body: "[data-amplify-router]{background:white}" });
         if (u.pathname.endsWith(".js")) return r.fulfill({ path: vendor + u.pathname });
         return r.fulfill({
           contentType: "text/html",
@@ -218,6 +227,12 @@ try {
       return r.abort();
     });
     await p.goto(app + "/account/");
+    if (localized) {
+      await p.addStyleTag({ path: process.env.GATEY_TEST_MAIN_CSS || root + "/src/index.css" });
+      if (process.env.GATEY_TEST_SITE) await p.addStyleTag({ path: process.env.GATEY_TEST_SITE });
+      await p.addStyleTag({ content: ":root {--wp--preset--color--surface: rgb(23, 42, 34)}" });
+      if (scenario === "theme") await p.evaluate(() => document.documentElement.lang = "hu-HU");
+    }
     if (scenario === "busy") await p.clock.install();
     if (scenario === "passkey") {
       const cdp = await p.context().newCDPSession(p);
@@ -292,6 +307,10 @@ try {
     await p.evaluate(
       ({ app, api, pool, client, prior, oldId, scenario }) => {
         window.WpSuite = { constants: { gatey: { amplifyUiHref: app + "/amplify-ui.min.js" } } };
+        Object.assign(window.WpSuite.constants.gatey, {
+          authenticatorViewCssHref: app + "/auth.css",
+          wpsuiteThemeCssHrefs: ["/theme.css", "/theme.css", "https://foreign.invalid/style.css"],
+        });
         window.activeProfile = "profile";
         const key = "CognitoIdentityServiceProvider." + client + ".";
         localStorage.setItem(key + "LastAuthUser", "local");
@@ -314,7 +333,7 @@ try {
               preferredAuthMethod:
                 scenario === "passkey"
                   ? "WEB_AUTHN"
-                  : scenario === "mfa" || scenario === "disabled"
+                  : ["mfa", "disabled", "theme", "locale"].includes(scenario)
                     ? "PASSWORD"
                     : "EMAIL_OTP",
             },
@@ -323,11 +342,53 @@ try {
           async (target) => {
             window.loggedOut = target || true;
           },
+          () => scenario === "locale" ? {
+            language: "hu_HU",
+            customTranslations: { hu: { "Sign in": "Egyéni belépés", "Sign In": "Egyéni belépés" } },
+          } : {},
         );
       },
       { app, api, pool, client, prior, oldId: jwt({ ...id, auth_time: now - 301 }), scenario },
     );
     const click = (name) => p.getByRole("button", { name, exact: true }).click();
+    if (localized) {
+      await click("Kapcsolt fiókok");
+      await click("Kapcsolás · Google");
+      await click("Azonosítás");
+      const f = p.frameLocator("iframe");
+      await f.locator('input[type="password"]').waitFor();
+      const body = f.locator("body");
+      assert.equal(await body.getAttribute("lang"), "hu-HU");
+      assert.equal(await f.locator("html").getAttribute("lang"), null);
+      assert.match(await body.innerText(), scenario === "theme" ? /Bejelentkezés/ : /Egyéni belépés/);
+      assert.match(await body.innerText(), /Jelszó/);
+      assert.equal(await f.locator("link[rel=stylesheet]").count(), 2);
+      assert.equal(await f.locator("[data-amplify-router]").evaluate(el => getComputedStyle(el).backgroundColor), "rgb(23, 42, 34)");
+      assert.equal(await p.getByRole("button", { name: "Bezárás" }).count(), 0);
+      for (const width of [1000, 360]) {
+        await p.setViewportSize({ width, height: 800 });
+        await p.waitForFunction(() => {
+          const frame = document.querySelector("iframe");
+          const mount = frame.contentDocument.querySelector(".gatey-reauth-root");
+          return frame.clientHeight === Math.ceil(mount.getBoundingClientRect().height);
+        });
+        if (process.env.GATEY_TEST_SHOTS) await p.screenshot({path: process.env.GATEY_TEST_SHOTS + "/" + scenario + width + ".png"});
+        assert(await body.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1));
+      }
+      const originalHeight = await p.locator("iframe").evaluate(el => el.clientHeight);
+      const mount = f.locator(".gatey-reauth-root");
+      await mount.evaluate(el => el.style.paddingBottom = "80px");
+      await p.waitForFunction(h => document.querySelector("iframe").clientHeight === h + 80, originalHeight);
+      await mount.evaluate(el => el.style.paddingBottom = "");
+      await p.waitForFunction(h => document.querySelector("iframe").clientHeight === h, originalHeight);
+      await click("Mégse");
+      await click("Bezárás");
+      assert.deepEqual(calls, []);
+      assert.deepEqual(errors, []);
+      console.log("Verified", scenario);
+      await p.close();
+      continue;
+    }
     await click("Connected accounts");
     await click(scenario === "unlink" ? "Disconnect Google" : "Connect Google");
     if (scenario === "fallback") {

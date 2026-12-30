@@ -8,8 +8,8 @@ import {
   guardianReturnTranslations,
   signInMessages,
   signInStatusTranslations,
-} from "../src/authenticator/gatey-translations.ts";
-import { createScopedAuthenticatorTranslations } from "../src/authenticator/scoped-translations.ts";
+} from "../../main/src/shared/gatey-translations.ts";
+import { createScopedAuthenticatorTranslations } from "../../main/src/shared/scoped-translations.ts";
 
 test("localizes sign-in statuses and respects site wording", () => {
   for (const locale of ["de", "es", "fr", "hu"]) {
