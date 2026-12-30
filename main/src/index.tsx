@@ -330,12 +330,12 @@ onDomReady(async () => {
         : decryptedConfig?.apiConfigurations?.default;
     if (gatey.settings) setupSocial(gatey.settings,
       () => dispatch(store).reloadUserAttributes(),
-      async () => {
+      async (returnToLogin?: string) => {
         signingOut = true;
         renewal?.abort();
         dispatch(store).clearAccount();
         const target = await logout(apiConfiguration?.signOutHook);
-        if (!profileChanged) window.location.replace(target || "/");
+        if (!profileChanged) window.location.replace(returnToLogin || target || "/");
       },
     );
     const signInHook = apiConfiguration?.signInHook;

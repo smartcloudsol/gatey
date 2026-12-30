@@ -1,4 +1,5 @@
 import {
+  resolveGateyTarget,
   getAmplifyConfig,
   getGateyAuthenticatorBindingKey,
   loadAuthSession,
@@ -24,8 +25,12 @@ import {
   type Transaction,
 } from "./social-contract";
 
+import { reauthenticate } from "./social-reauth";
+
 const prefix = "gatey.social.";
 const pending = prefix + "link";
+const resume = prefix + "resume";
+type Resume = Intent & { owner: string; remove: boolean; authTime: number };
 const signup = prefix + "signup";
 const oauth = prefix + "oauth";
 const response = new URLSearchParams(location.hash.slice(1));
@@ -49,6 +54,15 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, text = "") {
   return node;
 }
 
+class LinkError extends Error {
+  constructor(
+    readonly code: "REAUTH_REQUIRED" | "LINK_BUSY" | "LINK_EXPIRED",
+    readonly wait = 0,
+  ) {
+    super(code);
+  }
+}
+
 async function post(url: string, headers: Record<string, string>, data: object) {
   const result = await fetch(url, {
     method: "POST",
@@ -60,6 +74,17 @@ async function post(url: string, headers: Record<string, string>, data: object) 
     body: JSON.stringify(data),
     signal: AbortSignal.timeout(15000),
   });
+  if (!result.ok && headers.Authorization && result.status === 400) {
+    const { error, retryAfterSeconds } = await result.json();
+    if (error === "REAUTH_REQUIRED" || error === "LINK_EXPIRED") throw new LinkError(error);
+    if (
+      error === "LINK_BUSY" &&
+      Number.isInteger(retryAfterSeconds) &&
+      retryAfterSeconds > 0 &&
+      retryAfterSeconds <= 60
+    )
+      throw new LinkError(error, retryAfterSeconds);
+  }
   requireValid(result.ok);
   return result.json();
 }
@@ -88,7 +113,11 @@ export function listenForOAuth() {
   });
 }
 
-export function setupSocial(settings: Settings, refresh: () => void, logout: () => Promise<void>) {
+export function setupSocial(
+  settings: Settings,
+  refresh: () => void,
+  logout: (returnToLogin?: string) => Promise<void>,
+) {
   const api = settings.accountLinkApiUrl || "";
   const callback = settings.oauthCallbackUrl;
   if (!callback && !api && fragment === null) return;
@@ -117,8 +146,9 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
     "wpsuite:backend-profile-changed",
     () => {
       active = false;
+      dialog?.close();
       dialog?.remove();
-      [pending, signup, oauth].forEach((key) => sessionStorage.removeItem(key));
+      [pending, signup, oauth, resume].forEach((key) => sessionStorage.removeItem(key));
     },
     { once: true },
   );
@@ -135,21 +165,30 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
         p.iss === "https://cognito-idp." + region + ".amazonaws.com/" + pool &&
         p.client_id === client &&
         p.token_use === "access" &&
+        typeof p.sub === "string" &&
         p.sub &&
+        typeof p.username === "string" &&
+        p.username &&
+        typeof p.auth_time === "number" &&
+        Number.isSafeInteger(p.auth_time) &&
+        p.auth_time <= now + 5 &&
         p.exp &&
         p.exp > now &&
         typeof p.scope === "string" &&
         p.scope.split(" ").includes("aws.cognito.signin.user.admin"),
     );
-    const recent = typeof p.auth_time === "number" && p.auth_time <= now + 5 && now - p.auth_time <= 300;
-    if (fresh) requireValid(recent);
+    const recent = now - p.auth_time <= 300;
+
     const session = await digest(token.toString());
     if (expected) requireValid(expected === session);
+    if (fresh && !recent) throw new LinkError("REAUTH_REQUIRED");
     assertProfile();
     return {
       token: token.toString(),
       session,
       recent,
+      authTime: p.auth_time,
+      validUntil: Math.min(p.exp, p.auth_time + 301) * 1000,
       region,
       sub: p.sub,
       username: p.username,
@@ -162,10 +201,19 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
     const attributes = await loadUserAttributes();
     requireValid(attributes.sub === user.sub);
     const raw = (attributes as Record<string, string>).identities;
+    // GetUser reflects a completed write even when a cached ID token does not.
     const identities = raw ? JSON.parse(raw) : user.identities || [];
     requireValid(Array.isArray(identities));
     const linked = (key: Provider) => identities.some((item) => item.providerName === providers[key][0]);
-    return { ...user, email: attributes.email, verified: attributes.email_verified === "true", linked };
+    const owner = await digest(JSON.stringify([pool, client, user.sub, user.username, attributes.email]));
+    await identity(false, user.session);
+    return {
+      ...user,
+      owner,
+      email: attributes.email,
+      verified: attributes.email_verified === "true",
+      linked,
+    };
   }
 
   async function call(path: string, session: string, data: object) {
@@ -187,7 +235,7 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
     data: object = {},
     proof?: string,
   ) {
-    const { token, region } = await identity(true, session);
+    const { token, region } = await identity(action !== "GetUserAuthFactors", session);
     return post(
       "https://cognito-idp." + region + ".amazonaws.com/",
       {
@@ -200,7 +248,26 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
     );
   }
 
-  function show(back?: string, preferred?: Provider, receipt?: string, tx?: Transaction, notice?: string) {
+  type Account = Awaited<ReturnType<typeof account>>;
+  async function factorsFor(user: Account): Promise<string[]> {
+    // The managed web client supports USER_AUTH. Cognito reports only first
+    // factors configured for this user and available in this pool.
+    const { ConfiguredUserAuthFactors: factors } = await cognito("GetUserAuthFactors", user.session);
+    requireValid(Array.isArray(factors));
+    return factors;
+  }
+  // Hiding a login option does not imply the user lacks that credential.
+  const canEmail = (factors: string[]) =>
+    factors.includes("EMAIL_OTP") && !settings.passwordlessSettings?.hiddenAuthMethods?.includes("EMAIL_OTP");
+
+  function show(
+    back?: string,
+    preferred?: Provider,
+    receipt?: string,
+    tx?: Transaction,
+    notice?: string,
+    returning?: Resume,
+  ) {
     if (dialog?.open) return;
     const modal = element("dialog");
     dialog = modal;
@@ -217,37 +284,62 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
     document.body.append(modal);
     modal.showModal();
     let busy = false;
+    let challenge: AbortController | undefined;
+    let operation: { key: Provider; remove: boolean; user: Account } | undefined;
     let timer: number | undefined;
+    const stopChallenge = () => {
+      challenge?.abort();
+      challenge = undefined;
+    };
+    const clear = () => {
+      clearTimeout(timer);
+      stopChallenge();
+      content.replaceChildren();
+    };
+    const leave = () => {
+      stopChallenge();
+      back = undefined;
+      if (modal.open) modal.close();
+    };
+    window.addEventListener("pagehide", leave, { once: true });
     modal.oncancel = (event) => {
       if (busy) event.preventDefault();
     };
     modal.onclose = () => {
-      clearTimeout(timer);
+      window.removeEventListener("pagehide", leave);
+      clear();
       modal.remove();
       if (active && back && back !== location.href) location.replace(localUrl(back, location.origin));
     };
 
     const retry = t(
-      "Could not complete the request. Sign in again and check your connections.",
-      "A művelet nem sikerült. Jelentkezz be újra, és ellenőrizd a kapcsolataidat.",
+      "The result is uncertain. Check your connections before starting again.",
+      "A művelet eredménye bizonytalan. Újrakezdés előtt ellenőrizd a kapcsolataidat.",
     );
     const note = (text: string) => content.append(element("p", text));
     async function run(task: () => Promise<void>, error = retry) {
-      if (busy || !active) return;
+      if (busy || !active || !modal.open) return;
       busy = true;
       close.disabled = content.inert = true;
       status.textContent = t("Please wait…", "Kérlek, várj…");
       try {
         await task();
         if (status.textContent === t("Please wait…", "Kérlek, várj…")) status.textContent = "";
-      } catch {
-        clearTimeout(timer);
+      } catch (failure) {
+        clear();
+        if (!active || !modal.open) return;
+        if (failure instanceof LinkError && operation) {
+          const { user, key, remove } = operation;
+          if (failure.code === "REAUTH_REQUIRED") prompt(user, key, remove);
+          else if (failure.code === "LINK_BUSY") waitForLock(user, key, remove, failure.wait);
+          else expired(user, key, remove);
+          return;
+        }
         status.textContent = error;
-        content.replaceChildren();
         // An interrupted finish may already have changed Cognito. Never retry a write.
         if (error === retry && active) {
           const latest = await account().catch(() => undefined);
-          if (latest) {
+          if (latest && (!operation || operation.user.owner === latest.owner)) {
             for (const key of enabled)
               note(
                 label(key) +
@@ -255,6 +347,7 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
                   (latest.linked(key) ? t("Connected", "Kapcsolva") : t("Not connected", "Nincs kapcsolva")),
               );
           }
+          button(t("Refresh connections", "Kapcsolatok frissítése"), render);
         }
       } finally {
         busy = false;
@@ -266,6 +359,7 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
       button.type = "button";
       button.onclick = () => void run(task, error);
       content.append(button);
+      return button;
     }
     function input(text: string, password = false) {
       const label = element("label", text);
@@ -278,20 +372,180 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
       content.append(label);
       return field;
     }
-    function expire(until: number) {
+    function expire(until: number, onExpiry?: () => void) {
       timer = window.setTimeout(
         () => {
           if (busy) return;
-          content.replaceChildren();
+          if (onExpiry) return onExpiry();
+          clear();
           status.textContent = retry;
         },
         Math.max(0, until - Date.now()),
       );
     }
-    async function start(key: Provider, session: string, remove: boolean) {
+    async function same(user: Account) {
+      const current = await account();
+      requireValid(
+        modal.open &&
+          user.verified &&
+          current.verified &&
+          current.owner === user.owner &&
+          current.session === user.session,
+      );
+      return current;
+    }
+
+    async function begin(user: Account, key: Provider, remove: boolean) {
+      clearTimeout(timer);
+      operation = { user, key, remove };
+      const current = await same(user);
+      requireValid(enabled.includes(key) && current.linked(key) === remove);
+      if (!current.recent || current.validUntil - Date.now() < 60000) return prompt(current, key, remove);
+      if (remove) requireValid(canEmail(await factorsFor(current)));
+      return start(key, current, remove);
+    }
+
+    function waitForLock(user: Account, key: Provider, remove: boolean, seconds: number) {
+      clear();
+      const until = performance.now() + seconds * 1000;
+      const again = button(t("Try again", "Újrapróbálás") + " · " + label(key), () =>
+        begin(user, key, remove),
+      );
+      const tick = () => {
+        const n = Math.max(0, Math.ceil((until - performance.now()) / 1000));
+        again.disabled = n > 0;
+        status.textContent = n
+          ? t(
+              "Another connection is possible in " + n + " seconds.",
+              "Újabb műveletet " + n + " másodperc múlva indíthatsz.",
+            )
+          : t("You can try again.", "Újra próbálkozhatsz.");
+        if (n) timer = window.setTimeout(tick, 1000);
+      };
+      tick();
+      button(t("Refresh connections", "Kapcsolatok frissítése"), render);
+    }
+
+    function expired(user: Account, key: Provider, remove: boolean) {
+      clear();
+      status.textContent = t("Connection expired.", "A kapcsolás ideje lejárt.");
+      button(t("Start again", "Újrakezdés") + " · " + label(key), () => begin(user, key, remove));
+    }
+
+    function prompt(user: Account, key: Provider, remove: boolean) {
+      clear();
+      status.textContent = t(
+        "Confirm your identity to continue.",
+        "A folytatáshoz erősítsd meg, hogy te vagy az.",
+      );
+      note(label(key) + " · " + user.email);
+      const until = Date.now() + 300000;
+      const cancel = () => {
+        clear();
+        status.textContent = t("Cancelled.", "A műveletet megszakítottad.");
+        button(t("Refresh connections", "Kapcsolatok frissítése"), render);
+      };
+      expire(until, cancel);
+      const regular = () => {
+        if (!settings.signInPage) return;
+        button(
+          t("Sign out and return via the sign-in page", "Kijelentkezés és visszatérés a belépési oldalon"),
+          async () => {
+            await same(user);
+            const target = localUrl(resolveGateyTarget(settings.signInPage) || "", location.origin);
+            const intent: Resume = {
+              binding: context,
+              provider: key,
+              remove,
+              hu: hungarian,
+              owner: user.owner,
+              authTime: user.authTime,
+              until,
+              back: localUrl(back || location.href, location.origin),
+            };
+            requireValid(Date.now() < until);
+            sessionStorage.setItem(resume, JSON.stringify(intent));
+            back = undefined;
+            stopChallenge();
+            await logout(target);
+          },
+        );
+      };
+      button(t("Verify identity", "Azonosítás"), async () => {
+        await same(user);
+        requireValid(user.email && Date.now() < until);
+        const methods = await factorsFor(user).catch(() => []);
+        clear();
+        const auth = new AbortController();
+        challenge = auth;
+        const frame = element("iframe");
+        frame.title = t("Sign in again", "Újbóli azonosítás");
+        frame.className = "gatey-reauth";
+        content.append(frame);
+        frame.contentDocument?.addEventListener(
+          "keydown",
+          (event) => {
+            if (event.key === "Escape" && !busy) cancel();
+          },
+          { signal: auth.signal },
+        );
+        button(t("Cancel", "Mégse"), async () => cancel());
+        expire(until, cancel);
+        const failed = () => {
+          if (auth.signal.aborted || !modal.open) return;
+          clear();
+          status.textContent = t(
+            "Could not verify the same account. No connection started.",
+            "Nem sikerült ugyanazt a fiókot igazolni. A kapcsolás nem indult el.",
+          );
+          button(t("Refresh connections", "Kapcsolatok frissítése"), render);
+        };
+        const finished = (success: boolean) => {
+          if (!success) return failed();
+          void run(async () => {
+            clear();
+            const next = await account();
+            requireValid(
+              next.owner === user.owner &&
+                next.verified &&
+                next.authTime > user.authTime &&
+                next.session !== user.session &&
+                next.recent &&
+                Date.now() < until,
+            );
+            refresh();
+            await begin(next, key, remove);
+          });
+        };
+        // Loading is cancellable even when an asset is blocked. Do not retain
+        // a verifier, a receipt or a token in the return intent.
+        void reauthenticate(
+          frame,
+          settings,
+          methods,
+          { sub: user.sub, username: user.username, email: user.email, authTime: user.authTime },
+          async () => {
+            await same(user);
+            requireValid(Date.now() < until);
+          },
+          auth.signal,
+          finished,
+        ).catch(() => {
+          if (auth.signal.aborted) return;
+          failed();
+          regular();
+        });
+        regular();
+      });
+      regular();
+      button(t("Cancel", "Mégse"), async () => cancel());
+    }
+
+    async function start(key: Provider, user: Account, remove: boolean) {
+      const session = user.session;
       const proof = verifier();
       const challenge = await digest(proof);
-      const until = Date.now() + 300000;
+      const until = Math.min(Date.now() + 300000, user.validUntil);
       const provider = providers[key][0];
       const result = await call(remove ? "/unlink/start" : "/start", session, { provider, challenge });
       requireValid(opaque(result.state));
@@ -306,9 +560,11 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
           ),
         );
         const field = input(t("Code sent by email", "E-mailben kapott kód"));
-        expire(until);
+        expire(until, () => expired(user, key, true));
         button(t("Disconnect ", "Leválasztás · ") + label(key), async () => {
-          requireValid(Date.now() < until && /^\d{6,8}$/.test(field.value));
+          if (Date.now() >= until) return expired(user, key, true);
+          requireValid(/^\d{6,8}$/.test(field.value));
+          await same(user);
           const result2 = await call("/unlink/finish", session, {
             state: result.state,
             verifier: proof,
@@ -327,7 +583,8 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
           binding: context,
           provider: key,
           hu: hungarian,
-          back: back || location.href,
+          back: localUrl(back || location.href, location.origin),
+          owner: user.owner,
           until,
           session,
           state: result.state,
@@ -348,12 +605,12 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
       }
     }
 
-    const emailOtp = !settings.passwordlessSettings?.hiddenAuthMethods?.includes("EMAIL_OTP");
     async function render() {
       const user = await account();
-      content.replaceChildren();
+      clear();
+      operation = undefined;
       note(user.email || t("No email address", "Nincs e-mail-cím"));
-      if (!user.recent)
+      if (!user.recent && !user.verified)
         note(
           t(
             "Sign in again before making changes (5 minute limit).",
@@ -385,26 +642,36 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
           });
         });
       }
-      const canChange = user.verified && user.email && user.recent;
-      const factors =
-        canChange && emailOtp
-          ? await cognito("GetUserAuthFactors", user.session)
-              .then((value) => value.ConfiguredUserAuthFactors)
-              .catch(() => undefined)
-          : undefined;
-      const canUseEmailCode = Array.isArray(factors) && factors.includes("EMAIL_OTP");
+      const canChange = user.verified && user.email;
+      const factors = canChange ? await factorsFor(user).catch(() => []) : [];
+      const canUseEmailCode = canEmail(factors);
       for (const key of enabled) {
         const linked = user.linked(key);
         note(
           label(key) + " · " + (linked ? t("Connected", "Kapcsolva") : t("Not connected", "Nincs kapcsolva")),
         );
-        if (!canChange || (linked && !canUseEmailCode)) continue;
+        if (!canChange) continue;
+        if (linked && !canUseEmailCode) {
+          note(
+            t(
+              "Disconnecting requires a separate local email sign-in code.",
+              "A leválasztáshoz külön helyi e-mailes belépési kód szükséges.",
+            ),
+          );
+          continue;
+        }
         button(
           (linked ? t("Disconnect ", "Leválasztás · ") : t("Connect ", "Kapcsolás · ")) + label(key),
-          () => start(key, user.session, linked),
+          () => begin(user, key, linked),
         );
       }
-      if (!canUseEmailCode || factors.includes("PASSWORD")) return;
+      if (
+        !user.recent ||
+        !canUseEmailCode ||
+        factors.includes("PASSWORD") ||
+        settings.passwordlessSettings?.hiddenAuthMethods?.includes("PASSWORD")
+      )
+        return;
       button(t("Set first password", "Első jelszó beállítása"), async () => {
         requireValid(typeof user.username === "string" && user.username);
         const until = Date.now() + 300000;
@@ -477,17 +744,47 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
       });
     }
 
-    if (notice) status.textContent = notice;
+    if (notice) {
+      status.textContent = notice;
+      if (api) button(t("Refresh connections", "Kapcsolatok frissítése"), render);
+    } else if (returning)
+      void run(async () => {
+        const user = await account();
+        requireValid(
+          user.owner === returning.owner &&
+            user.verified &&
+            user.recent &&
+            user.authTime > returning.authTime &&
+            typeof returning.remove === "boolean" &&
+            Date.now() < returning.until,
+        );
+        await begin(user, returning.provider, returning.remove);
+      });
     else if (tx)
       void run(async () => {
         const user = await account();
-        requireValid(user.recent && user.verified && user.email && enabled.includes(tx.provider));
-        const check = () => {
-          checkIntent(tx, context, location.origin, Date.now());
-          return checkReceipt(tx, receipt || "", user.session);
-        };
-        check();
-        expire(tx.until);
+        requireValid(
+          user.verified &&
+            user.email &&
+            enabled.includes(tx.provider) &&
+            (!tx.owner || tx.owner === user.owner),
+        );
+        // A refresh can rotate the access token during a provider round trip.
+        // Never attach an existing receipt to the replacement token.
+        if (tx.owner === user.owner && tx.session !== user.session) {
+          checkReceipt(tx, receipt || "", tx.session);
+          return expired(user, tx.provider, false);
+        }
+        const proof = checkReceipt(tx, receipt || "", user.session);
+        operation = { user, key: tx.provider, remove: false };
+        if (proof === "cancelled") {
+          status.textContent = t("You cancelled the connection.", "A kapcsolást megszakítottad.");
+          button(t("Refresh connections", "Kapcsolatok frissítése"), render);
+          return;
+        }
+        const until = Math.min(user.validUntil, tx.until);
+        if (Date.now() >= until) return expired(user, tx.provider, false);
+        expire(until, () => expired(user, tx.provider, false));
         note(
           t(
             "Connect the selected provider to this account?",
@@ -496,10 +793,12 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
         );
         note(label(tx.provider) + " · " + user.email);
         button(t("Confirm connection", "Kapcsolás jóváhagyása"), async () => {
+          await same(user);
+          if (Date.now() >= until) return expired(user, tx.provider, false);
           const result = await call("/finish", user.session, {
             state: tx.state,
             verifier: tx.verifier,
-            receipt: check(),
+            receipt: proof,
           });
           requireValid(result.provider === providers[tx.provider][0] && result.linked === true);
           clearTimeout(timer);
@@ -535,6 +834,7 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
     const { provider, register } = (event as CustomEvent).detail;
     if (!active || !enabled.includes(provider)) return;
     try {
+      sessionStorage.removeItem(resume);
       if (register) assertProfile();
       else sessionStorage.removeItem(signup);
       const intent: Intent = {
@@ -561,6 +861,20 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
   }
   window.addEventListener("gatey:local-login", (event) => {
     try {
+      const returning = take<Resume>(resume);
+      if (returning) {
+        assertProfile();
+        requireValid(
+          enabled.includes(returning.provider) &&
+            opaque(returning.owner) &&
+            Number.isSafeInteger(returning.authTime),
+        );
+        const back = checkIntent(returning, context, location.origin, Date.now());
+        event.preventDefault();
+        hungarian = returning.hu;
+        show(back, returning.provider, undefined, undefined, undefined, returning);
+        return;
+      }
       const intent = take<Intent>(signup);
       if (!intent || !enabled.includes(intent.provider)) return;
       checkIntent(intent, context, location.origin, Date.now());
@@ -581,7 +895,10 @@ export function setupSocial(settings: Settings, refresh: () => void, logout: () 
       assertProfile();
       requireValid(location.origin + location.pathname === new URL(callback!).href && !location.search);
       const tx = take<Transaction>(pending);
-      const back = checkIntent(tx, context, location.origin, Date.now());
+      // Expired proofs can only open a new flow, never supply navigation.
+      const expired = tx && Number.isSafeInteger(tx.until) && tx.until <= Date.now();
+      if (expired) requireValid(tx.binding === context && supported(tx.provider));
+      const back = expired ? undefined : checkIntent(tx, context, location.origin, Date.now());
       hungarian = tx.hu;
       show(back, tx.provider, receipt, tx);
     } catch {

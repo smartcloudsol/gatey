@@ -4,7 +4,7 @@ Tags: aws, cognito, login, sso, mfa
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 2.6.26
+Stable tag: 2.6.27
 License: MIT
 License URI: https://mit-license.org/
 Text Domain: gatey
@@ -204,6 +204,11 @@ The bundled WP Suite Hub admin originates from the `wpsuite-admin/` module in ht
 We maintain a fork of the AWS Amplify Authenticator (with Edit Account, Setup TOTP, etc.) and any additional paid-only screens and services in a private repository. Those files are not part of this public source.
 
 == Changelog ==
+
+= 2.6.27 =
+* Keep social sign-in on the sign-in screen and guide new users through local registration.
+* Show when a connection needs a fresh sign-in, has expired or was cancelled.
+* Include WP Suite Hub 2.7.22.
 
 = 2.6.26 =
 * Set a separate OAuth callback per backend profile while keeping the sign-in page and final destination independent.

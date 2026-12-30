@@ -63,6 +63,8 @@ test("require tab proof, state, receipt and original session", async () => {
   const receipt = verifier();
   const fragment = tx.state + "." + receipt;
   assert.equal(checkReceipt(tx, fragment, tx.session), receipt);
+  assert.equal(checkReceipt(tx, tx.state + ".cancelled", tx.session), "cancelled");
+  assert.throws(() => checkReceipt(tx, verifier() + ".cancelled", tx.session));
   for (const invalid of ["", fragment + ".extra", verifier() + "." + receipt, tx.state + ".abc"]) {
     assert.throws(() => checkReceipt(tx, invalid, tx.session));
   }

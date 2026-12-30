@@ -59,7 +59,7 @@ export type Intent = {
   hu: boolean;
 };
 
-export type Transaction = Intent & { state: string; verifier: string; session: string };
+export type Transaction = Intent & { owner?: string; state: string; verifier: string; session: string };
 
 export function checkIntent(intent: Intent, binding: string, origin: string, now: number) {
   requireValid(
@@ -77,7 +77,7 @@ export function checkReceipt(tx: Transaction, fragment: string, session: string)
   requireValid(
     !rest.length &&
       opaque(state) &&
-      opaque(receipt) &&
+      (opaque(receipt) || receipt === "cancelled") &&
       opaque(tx.verifier) &&
       tx.session === session &&
       tx.state === state,

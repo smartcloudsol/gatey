@@ -34,7 +34,7 @@ const bundle = await build({
         }));
         builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
           contents:
-            "export const Hub = {}; export const getGateyAuthenticatorBindingKey = () => window.profile;" +
+            "export const resolveGateyTarget = x=>x; export const Hub = {}; export const getGateyAuthenticatorBindingKey = () => window.profile;" +
             "export const getAmplifyConfig = () => window.config;" +
             "export const loadAuthSession = async () => ({tokens:{accessToken:{payload:window.claims,toString:()=>window.session}}});" +
             'export const loadUserAttributes = async () => ({sub:"user",email:"user@example.org",email_verified:"true",identities:JSON.stringify(window.linked?[{providerName:"Google"}]:[])});',
@@ -52,6 +52,12 @@ try {
     "switched",
     "profile",
     "wrong-state",
+    "provider-cancel",
+    "auth-expired",
+    "expired-on-confirm",
+    "reauth-required",
+    "unknown",
+    "uncertain",
     "success",
   ]) {
     const page = await browser.newPage({ serviceWorkers: "block" });
@@ -65,9 +71,24 @@ try {
         return r.fulfill({ contentType: "text/html", body: "<div data-gatey-connections></div>" });
       if (url.origin !== api) return r.abort();
       calls.push(url.pathname);
+      if (scenario === "uncertain") return r.abort();
+      if (scenario === "reauth-required" || scenario === "unknown")
+        return r.fulfill({
+          status: 400,
+          json: {
+            error: scenario === "reauth-required" ? "REAUTH_REQUIRED" : "LINK_NOT_COMPLETED",
+            message: "raw provider error",
+          },
+        });
       return r.fulfill({ json: { provider: "Google", linked: true } });
     });
-    await page.goto(origin + "/play/#wpsuite_link=" + state + "." + receipt);
+    await page.goto(
+      origin +
+        "/play/#wpsuite_link=" +
+        state +
+        "." +
+        (scenario === "provider-cancel" ? "cancelled" : receipt),
+    );
     await page.evaluate(
       ({ origin, settings, pool, scenario, state }) => {
         window.config = { Auth: { Cognito: { userPoolId: pool, userPoolClientId: "test" } } };
@@ -80,7 +101,7 @@ try {
           token_use: "access",
           client_id: "test",
           iss: "https://cognito-idp.eu-west-1.amazonaws.com/" + pool,
-          auth_time: now,
+          auth_time: scenario === "auth-expired" ? now - 301 : now,
           exp: now + 3600,
           scope: "aws.cognito.signin.user.admin",
         };
@@ -111,7 +132,13 @@ try {
     const confirm = page.getByRole("button", { name: "Confirm connection" });
     await page.locator("dialog").waitFor();
     assert.equal(await page.evaluate(() => sessionStorage.getItem("gatey.social.link")), null);
-    if (["different-tab", "stale", "wrong-state"].includes(scenario)) {
+    if (scenario === "provider-cancel") {
+      await page.getByText("You cancelled the connection.").waitFor();
+      assert.equal(await confirm.count(), 0);
+    } else if (scenario === "auth-expired" || scenario === "stale") {
+      await page.getByRole("button", { name: /Start again/ }).waitFor();
+      assert.equal(await confirm.count(), 0);
+    } else if (["different-tab", "wrong-state"].includes(scenario)) {
       await page.getByRole("button", { name: "Close" }).waitFor();
       await page.locator("dialog:not(:has([inert]))").waitFor();
       assert.equal(await confirm.count(), 0);
@@ -128,11 +155,25 @@ try {
           await page.evaluate(() => {
             window.profile = "another";
           });
+        if (scenario === "expired-on-confirm")
+          await page.evaluate(() => {
+            window.claims.auth_time -= 301;
+          });
         await confirm.click();
+        if (scenario === "reauth-required" || scenario === "expired-on-confirm")
+          await page.getByText("Verify identity").waitFor();
+        if (scenario === "unknown" || scenario === "uncertain") {
+          await page.getByText("Refresh connections").click();
+          assert.equal(await page.getByText("raw provider error").count(), 0);
+        }
         await page.locator("dialog:not(:has([inert]))").waitFor();
       }
     }
-    assert.deepEqual(calls, scenario === "success" ? ["/finish"] : [], scenario);
+    assert.deepEqual(
+      calls,
+      ["success", "unknown", "uncertain", "reauth-required"].includes(scenario) ? ["/finish"] : [],
+      scenario,
+    );
     await page.close();
     console.log("Account callback passed", scenario);
   }

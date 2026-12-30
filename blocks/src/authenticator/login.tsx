@@ -243,6 +243,9 @@ export const Login = (
     const provider = gatey.settings.socialProviders?.[index];
     if (!provider || !["google", "facebook", "amazon", "apple"].includes(provider)) return;
     const register = linking && route === "signUp";
+    // The new vendor leaves only custom federation on this tab. The capture
+    // guard below still protects mixed installations running an older Hub.
+    if (register && group.querySelectorAll("button.federated-sign-in-button").length <= (config?.customProviders?.length || 0)) return;
     const saved = !window.dispatchEvent(new CustomEvent("gatey:social-choice", {
       cancelable: true, detail: {provider, register},
     }));
@@ -846,12 +849,13 @@ export const Login = (
                     {linking && !!gatey.settings.socialProviders?.length && (route === "signUp" || route === "signIn") && (
                       <p role="status" className="gatey-social-hint">
                         {socialHint || (isHungarian
-                          ? "Közösségi belépéshez előbb kapcsold össze a fiókjaidat. Új fióknál igazold az e-mail-címed, majd hagyd jóvá a kapcsolást."
-                          : "Social sign-in requires a linked account. For a new account, verify your email first, then confirm the connection.")}
+                          ? "Közösségi belépéshez előbb kapcsold össze a fiókjaidat. Regisztráció után igazold az e-mail-címed, majd nyisd meg a Kapcsolt fiókokat."
+                          : "Social sign-in requires a linked account. After registration, verify your email and open Connected accounts.")}
                       </p>
                     )}
                     <Authenticator
                       key={bindingKey}
+                      {...{ hideSocialProvidersOnSignUp: linking }}
                       loginMechanisms={gatey.settings?.loginMechanisms}
                       language={language}
                       textDirection={direction as Direction}
